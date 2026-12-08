@@ -408,7 +408,23 @@ async def process_new_rate(message: Message, state: FSMContext):
     except Exception as e:
         await message.answer(f"Ошибка: {e}\nПопробуйте ещё раз.")
 
-
+@router.message(Command("help"))
+async def cmd_help(message: Message, state: FSMContext):
+    await state.clear()
+    text = (
+        "🇨🇳 ChinaPay — переводы в Китай\n\n"
+        "📋 Команды:\n"
+        "/calc - рассчитать курс обмена\n"
+        "/order - создать заявку на перевод\n"
+        "/my_orders - посмотреть мои заявки\n"
+        "/help - эта справка\n\n"
+        "💰 Минимальная сумма: 500 юаней\n"
+        "💱 Курсы:\n"
+        "  Рубли → Юани: от 12.7 ₽/¥\n"
+        "  USDT → Юани: от 6.7 ¥/USDT\n\n"
+        "📞 Поддержка: @AmadeoMeder"
+    )
+    await message.answer(text)
 @router.message(Command("status"))
 async def cmd_status(message: Message):
     if not is_admin(message.from_user.id):
