@@ -373,14 +373,32 @@ async def order_contact(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
 
+    # Кнопки действий прямо в уведомлении админу
+    admin_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="⏳ В работу", callback_data=f"work_{order_id}"),
+            InlineKeyboardButton(text="✅ Выполнена", callback_data=f"done_{order_id}"),
+        ],
+        [
+            InlineKeyboardButton(text="❌ Отменена", callback_data=f"cancel_{order_id}"),
+            InlineKeyboardButton(text="📋 Все заявки", callback_data="admin_orders_btn"),
+        ],
+        [
+            InlineKeyboardButton(text="💬 Написать клиенту", url=f"tg://user?id={message.from_user.id}"),
+        ],
+    ])
+
     await bot.send_message(
         ADMIN_ID,
-        f"🆕 <b>Новая заявка #{order_id}!</b>\n"
-        f"👤 От: @{message.from_user.username}\n"
-        f"💰 Сумма: {amount:,.2f} ¥\n"
-        f"💳 К оплате: {total:,.2f} ₽\n"
-        f"📋 Реквизиты: {data['requisites']}\n"
-        f"📞 Контакт: {message.text}",
+        f"🆕 <b>Новая заявка #{order_id}!</b>\n\n"
+        f"👤 <b>От:</b> @{message.from_user.username or 'без username'}\n"
+        f"💰 <b>Сумма:</b> {amount:,.2f} ¥\n"
+        f"💳 <b>К оплате:</b> {total:,.2f} ₽\n"
+        f"💱 <b>Курс:</b> {rate} ₽/¥\n\n"
+        f"📋 <b>Реквизиты:</b>\n{data['requisites']}\n\n"
+        f"📞 <b>Контакт:</b> {message.text}\n\n"
+        f"⏰ <i>{datetime.now().strftime('%d.%m.%Y %H:%M')}</i>",
+        reply_markup=admin_keyboard,
         parse_mode="HTML",
     )
     logger.info(f"Создана заявка #{order_id} от @{message.from_user.username}")
@@ -435,6 +453,23 @@ async def cmd_admin_orders(message: Message):
             f"📊 Статус: {status_ru}"
         )
         await message.answer(text, reply_markup=get_order_actions_keyboard(o['id']), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "admin_orders_btn")
+async def admin_orders_btn(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔒 Доступ запрещён.", show_alert=True)
+        return
+    from db import get_all_orders
+    orders = await get_all_orders()
+    if not orders:
+        text = "📋 <b>Все заявки</b>\n\nЗаявок пока нет."
+    else:
+        text = "📋 <b>Все заявки:</b>\n\n"
+        for o in orders:
+            status_ru = {"new": "🆕 Новая", "in_work": "⏳ В работе", "done": "✅ Выполнена", "cancelled": "❌ Отменена"}.get(o['status'], o['status'])
+            text += f"#{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽ | {status_ru}\n"
+    await callback.message.edit_text(text, parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("work_"))
