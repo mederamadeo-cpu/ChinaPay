@@ -481,8 +481,25 @@ async def cb_work(callback: CallbackQuery):
     order_id = int(callback.data.split("_")[1])
     await update_order_status(order_id, "in_work")
     order = await get_order(order_id)
+    
+    # Обновляем текст, сохраняя кнопки
+    admin_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="⏳ В работу", callback_data=f"work_{order_id}"),
+            InlineKeyboardButton(text="✅ Выполнена", callback_data=f"done_{order_id}"),
+        ],
+        [
+            InlineKeyboardButton(text="❌ Отменена", callback_data=f"cancel_{order_id}"),
+            InlineKeyboardButton(text="📋 Все заявки", callback_data="admin_orders_btn"),
+        ],
+        [
+            InlineKeyboardButton(text="💬 Написать клиенту", url=f"tg://user?id={order['user_id']}"),
+        ],
+    ])
+    
     await callback.message.edit_text(
         callback.message.text + "\n\n⏳ Статус изменён на: В работе",
+        reply_markup=admin_keyboard,
         parse_mode="HTML",
     )
     try:
@@ -505,8 +522,24 @@ async def cb_done(callback: CallbackQuery):
     order_id = int(callback.data.split("_")[1])
     await update_order_status(order_id, "done")
     order = await get_order(order_id)
+    
+    admin_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="⏳ В работу", callback_data=f"work_{order_id}"),
+            InlineKeyboardButton(text="✅ Выполнена", callback_data=f"done_{order_id}"),
+        ],
+        [
+            InlineKeyboardButton(text="❌ Отменена", callback_data=f"cancel_{order_id}"),
+            InlineKeyboardButton(text="📋 Все заявки", callback_data="admin_orders_btn"),
+        ],
+        [
+            InlineKeyboardButton(text="💬 Написать клиенту", url=f"tg://user?id={order['user_id']}"),
+        ],
+    ])
+    
     await callback.message.edit_text(
         callback.message.text + "\n\n✅ Статус изменён на: Выполнена",
+        reply_markup=admin_keyboard,
         parse_mode="HTML",
     )
     try:
@@ -529,8 +562,24 @@ async def cb_cancel(callback: CallbackQuery):
     order_id = int(callback.data.split("_")[1])
     await update_order_status(order_id, "cancelled")
     order = await get_order(order_id)
+    
+    admin_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="⏳ В работу", callback_data=f"work_{order_id}"),
+            InlineKeyboardButton(text="✅ Выполнена", callback_data=f"done_{order_id}"),
+        ],
+        [
+            InlineKeyboardButton(text="❌ Отменена", callback_data=f"cancel_{order_id}"),
+            InlineKeyboardButton(text="📋 Все заявки", callback_data="admin_orders_btn"),
+        ],
+        [
+            InlineKeyboardButton(text="💬 Написать клиенту", url=f"tg://user?id={order['user_id']}"),
+        ],
+    ])
+    
     await callback.message.edit_text(
         callback.message.text + "\n\n❌ Статус изменён на: Отменена",
+        reply_markup=admin_keyboard,
         parse_mode="HTML",
     )
     try:
