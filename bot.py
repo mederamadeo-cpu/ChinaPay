@@ -44,6 +44,7 @@ class CalcState(StatesGroup):
 class OrderState(StatesGroup):
     waiting_amount = State()
     waiting_requisites = State()
+    waiting_qr = State()
     waiting_contact = State()
 
 
@@ -119,6 +120,12 @@ def get_back_keyboard():
     ])
 
 
+def get_qr_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⏭️ Пропустить QR", callback_data="skip_qr")],
+    ])
+
+
 def get_payment_keyboard(order_id):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="💳 Я оплатил", callback_data=f"paid_{order_id}")],
@@ -158,6 +165,12 @@ def find_rate(amount, currency):
         if amount >= threshold:
             return rates[threshold]
     return None
+
+
+async def get_completed_orders_count():
+    from db import get_all_orders
+    orders = await get_all_orders()
+    return sum(1 for o in orders if o['status'] == 'done')
 
 
 # ===== /start =====
@@ -428,7 +441,7 @@ async def process_amount(message: Message, state: FSMContext):
         await message.answer(result, reply_markup=keyboard, parse_mode="HTML")
 
 
-# ===== ЗАЯВКИ =====
+# ===== ЗАЯВКИ (с загрузкой QR магазина) =====
 
 @router.message(Command("order"))
 async def cmd_order(message: Message, state: FSMContext):
@@ -448,14 +461,55 @@ async def order_amount(message: Message, state: FSMContext):
         return
     await state.update_data(amount_yuan=amount)
     await state.set_state(OrderState.waiting_requisites)
-    await message.answer("✅ Сумма принята.\n\nРеквизиты получателя:\n- Номер AliPay или WeChat\n- Имя получателя")
+    await message.answer(
+        "✅ Сумма принята.\n\n"
+        "📋 <b>Отправьте реквизиты получателя в Китае:</b>\n"
+        "- Номер AliPay или WeChat\n"
+        "- ФИО получателя",
+        parse_mode="HTML"
+    )
 
 
 @router.message(OrderState.waiting_requisites)
 async def order_requisites(message: Message, state: FSMContext):
     await state.update_data(requisites=message.text)
+    await state.set_state(OrderState.waiting_qr)
+    await message.answer(
+        "✅ Реквизиты приняты.\n\n"
+        "📷 <b>Отправьте фото QR-кода магазина</b>\n"
+        "(AliPay / WeChat QR для оплаты)\n\n"
+        "Я оплачу перевод по этому QR.\n"
+        "Если QR нет — нажмите «Пропустить».",
+        reply_markup=get_qr_keyboard(),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(OrderState.waiting_qr, F.data == "skip_qr")
+async def skip_qr(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(qr="")
     await state.set_state(OrderState.waiting_contact)
-    await message.answer("✅ Принято.\n\nВаш контакт (@username или телефон):")
+    try:
+        await callback.message.edit_text("⏭️ QR пропущен.\n\nОставьте ваш контакт для связи (@username или телефон):")
+    except:
+        await callback.message.answer("⏭️ QR пропущен.\n\nОставьте ваш контакт (@username или телефон):")
+    await callback.answer()
+
+
+@router.message(OrderState.waiting_qr, F.photo)
+async def order_qr_photo(message: Message, state: FSMContext):
+    qr_file_id = message.photo[-1].file_id
+    await state.update_data(qr=qr_file_id)
+    await state.set_state(OrderState.waiting_contact)
+    await message.answer("✅ QR получен.\n\nОставьте ваш контакт для связи (@username или телефон):")
+
+
+@router.message(OrderState.waiting_qr, F.text)
+async def order_qr_text(message: Message, state: FSMContext):
+    # Если клиент прислал ссылку на QR — сохраняем как URL
+    await state.update_data(qr=message.text.strip())
+    await state.set_state(OrderState.waiting_contact)
+    await message.answer("✅ QR получен.\n\nОставьте ваш контакт для связи (@username или телефон):")
 
 
 @router.message(OrderState.waiting_contact)
@@ -465,6 +519,7 @@ async def order_contact(message: Message, state: FSMContext):
     rate = find_rate(amount, "RUB")
     total = amount * rate
     usdt_amount = round(total / USDT_RUB_RATE, 2)
+    qr = data.get("qr", "")
 
     from db import add_order
     order_id = await add_order(
@@ -476,9 +531,12 @@ async def order_contact(message: Message, state: FSMContext):
         total=total,
         requisites=data["requisites"],
         contact=message.text,
+        qr=qr,
     )
 
     await state.clear()
+    completed_count = await get_completed_orders_count()
+
     result_text = (
         f"✅ <b>Заявка #{order_id} создана!</b>\n\n"
         f"💰 К получению: <b>{amount:,.2f} ¥</b>\n"
@@ -486,19 +544,31 @@ async def order_contact(message: Message, state: FSMContext):
         f"💱 Курс: <code>{rate} ₽/¥</code>\n\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🔐 <b>ОПЛАТА ЧЕРЕЗ ГАРАНТ</b>\n\n"
-        f"Отправьте <b>{usdt_amount} USDT (TRC20)</b>\n"
-        f"на адрес:\n"
-        f"<code>{WALLET_ADDRESS}</code>\n\n"
-        f"После оплаты нажмите «💳 Я оплатил» —\n"
-        f"менеджер проверит и запустит перевод.\n\n"
+    )
+    if WALLET_ADDRESS:
+        result_text += (
+            f"Отправьте <b>{usdt_amount} USDT (TRC20)</b>\n"
+            f"на адрес:\n<code>{WALLET_ADDRESS}</code>\n\n"
+        )
+    else:
+        result_text += "⚠️ Адрес кошелька не настроен. Свяжитесь с @AmadeoMeder\n\n"
+    result_text += (
+        f"После оплаты нажмите «💳 Я оплатил».\n\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"🛡️ <b>ГАРАНТИИ:</b>\n"
+        f"✅ Выполнено сделок: <b>{completed_count}</b>\n"
+        f"💬 Поддержка: @AmadeoMeder\n\n"
         f"⏱️ Среднее время: 5-15 минут"
     )
-    img = get_image("order.png")
-    if img:
-        await message.answer_photo(photo=img, caption=result_text, reply_markup=get_payment_keyboard(order_id), parse_mode="HTML")
-    else:
-        await message.answer(result_text, reply_markup=get_payment_keyboard(order_id), parse_mode="HTML")
 
+    img = get_image("order.png")
+    keyboard = get_payment_keyboard(order_id)
+    if img:
+        await message.answer_photo(photo=img, caption=result_text, reply_markup=keyboard, parse_mode="HTML")
+    else:
+        await message.answer(result_text, reply_markup=keyboard, parse_mode="HTML")
+
+    # ===== Уведомление админу (с фото QR магазина) =====
     admin_keyboard = get_payment_confirm_keyboard(order_id, message.from_user.id)
     admin_text = (
         f"🆕 <b>Новая заявка #{order_id}!</b>\n\n"
@@ -506,16 +576,27 @@ async def order_contact(message: Message, state: FSMContext):
         f"💰 <b>Сумма:</b> {amount:,.2f} ¥\n"
         f"💳 <b>К оплате:</b> {total:,.2f} ₽ ({usdt_amount} USDT)\n"
         f"💱 <b>Курс:</b> {rate} ₽/¥\n\n"
-        f"📋 <b>Реквизиты:</b>\n{data['requisites']}\n\n"
+        f"📋 <b>Реквизиты получателя:</b>\n{data['requisites']}\n\n"
         f"📞 <b>Контакт:</b> {message.text}\n\n"
         f"📊 <b>Статус:</b> 💳 Ожидает оплаты\n\n"
         f"⏰ <i>{datetime.now().strftime('%d.%m.%Y %H:%M')}</i>"
     )
-    admin_img = get_image("admin.png")
-    if admin_img:
-        await bot.send_photo(ADMIN_ID, photo=admin_img, caption=admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
-    else:
+
+    if qr and qr.startswith("http"):
+        # Ссылка на QR
+        admin_text += f"\n\n🔗 <b>QR-код:</b> {qr}"
         await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
+    elif qr:
+        # Фото QR (file_id) — отправляем картинку админу
+        try:
+            await bot.send_photo(ADMIN_ID, photo=qr, caption=admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
+        except Exception as e:
+            logger.error(f"Не удалось отправить QR админу: {e}")
+            await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
+    else:
+        # QR нет — обычный текст
+        await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
+
     logger.info(f"Создана заявка #{order_id}")
 
 
@@ -555,7 +636,7 @@ async def cmd_admin_orders(message: Message):
         await message.answer(text, parse_mode="HTML")
 
 
-# ===== КНОПКИ ОПЛАТЫ (клиент + админ) =====
+# ===== КНОПКИ ОПЛАТЫ =====
 
 @router.callback_query(F.data.startswith("paid_"))
 async def cb_paid(callback: CallbackQuery):
@@ -568,17 +649,22 @@ async def cb_paid(callback: CallbackQuery):
     await update_order_status(order_id, "pending_payment")
     try:
         if callback.message.caption:
-            await callback.message.edit_caption(caption=callback.message.caption + "\n\n💳 Вы подтвердили оплату. Ждём проверки менеджером.", parse_mode="HTML")
+            await callback.message.edit_caption(caption=callback.message.caption + "\n\n💳 Оплата подтверждена. Ждём проверки.", parse_mode="HTML")
         else:
             await callback.message.edit_text(callback.message.text + "\n\n💳 Оплата подтверждена. Ждём проверки.")
     except:
         pass
-    await bot.send_message(
-        ADMIN_ID,
-        f"💳 <b>Клиент подтвердил оплату!</b>\n\nЗаявка #{order_id}\n@{order['username']}\nПроверьте транзакцию и подтвердите.",
-        reply_markup=get_payment_confirm_keyboard(order_id, order['user_id']),
-        parse_mode="HTML",
-    )
+    # Админу — снова показываем QR магазина, если есть
+    admin_keyboard = get_payment_confirm_keyboard(order_id, order['user_id'])
+    admin_msg = f"💳 <b>Клиент подтвердил оплату!</b>\n\nЗаявка #{order_id}\n@{order['username']}\nПроверьте и подтвердите."
+    qr = order['qr'] if 'qr' in order.keys() else ""
+    if qr and not qr.startswith("http"):
+        try:
+            await bot.send_photo(ADMIN_ID, photo=qr, caption=admin_msg, reply_markup=admin_keyboard, parse_mode="HTML")
+        except:
+            await bot.send_message(ADMIN_ID, admin_msg, reply_markup=admin_keyboard, parse_mode="HTML")
+    else:
+        await bot.send_message(ADMIN_ID, admin_msg, reply_markup=admin_keyboard, parse_mode="HTML")
     await callback.answer("Отправлено менеджеру")
     logger.info(f"Заявка #{order_id} → ожидает проверки оплаты")
 
@@ -595,7 +681,7 @@ async def cb_confirm(callback: CallbackQuery):
     kb = get_order_actions(order_id, order['user_id'])
     try:
         if callback.message.caption:
-            await callback.message.edit_caption(caption=callback.message.caption + "\n\n✅ Оплата получена. Можно переводить юани.", reply_markup=kb, parse_mode="HTML")
+            await callback.message.edit_caption(caption=callback.message.caption + "\n\n✅ Оплата получена. Оплатите юани по QR магазина.", reply_markup=kb, parse_mode="HTML")
         else:
             await callback.message.edit_text(callback.message.text + "\n\n✅ Оплата получена.", reply_markup=kb)
     except:
@@ -608,7 +694,7 @@ async def cb_confirm(callback: CallbackQuery):
     logger.info(f"Заявка #{order_id} → оплата получена")
 
 
-# ===== КНОПКИ АДМИНА (В РАБОТУ / ВЫПОЛНЕНА / ОТМЕНЕНА) =====
+# ===== КНОПКИ АДМИНА =====
 
 @router.callback_query(F.data.startswith("work_"))
 async def cb_work(callback: CallbackQuery):
