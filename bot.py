@@ -1,8 +1,10 @@
 import asyncio
 import logging
+import io
+import csv
 from datetime import datetime
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, CallbackQuery, FSInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -23,16 +25,17 @@ WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "")
 USDT_RUB_RATE = float(os.getenv("USDT_RUB_RATE", "90"))
 SBP_PHONE = os.getenv("SBP_PHONE", "")
 SBP_BANK = os.getenv("SBP_BANK", "")
-REVIEW_CHANNEL = os.getenv("REVIEW_CHANNEL", "@chinapay_reviews")
+REVIEW_CHANNEL = os.getenv("REVIEW_CHANNEL", "@AmadeoMeder")
+REFERRAL_BONUS = 50  # бонус рефереру в рублях
 
-# Сетка из 5 порогов (дешевле рынка конкурента 13.45+)
 RATES = {
     "RUB": {500: 12.9, 1000: 12.85, 3000: 12.8, 10000: 12.75, 30000: 12.7},
     "USDT": {500: 6.7, 1000: 6.75, 3000: 6.8, 10000: 6.85, 30000: 6.9},
 }
 
 MIN_AMOUNT = 500
-NEW_CLIENT_DISCOUNT = 0.05  # 5 копеек скидки за юань первому клиенту
+NEW_CLIENT_DISCOUNT = 0.05
+MAX_ORDERS_PER_HOUR = 3  # лимит заявок в час
 
 bot = Bot(token=BOT_TOKEN)
 storage = MemoryStorage()
@@ -82,6 +85,7 @@ def get_client_menu():
         [InlineKeyboardButton(text="🚀 Запустить бота", callback_data="menu_start")],
         [InlineKeyboardButton(text="💱 Калькулятор курса", callback_data="menu_calc")],
         [InlineKeyboardButton(text="📝 Создать заявку", callback_data="menu_order")],
+        [InlineKeyboardButton(text="🎁 Пригласить друга", callback_data="menu_ref")],
         [InlineKeyboardButton(text="❓ Помощь", url="https://t.me/AmadeoMeder")],
     ])
 
@@ -93,6 +97,8 @@ def get_admin_menu():
         [InlineKeyboardButton(text="📝 Создать заявку", callback_data="menu_order")],
         [InlineKeyboardButton(text="📋 Мои заявки", callback_data="menu_my_orders")],
         [InlineKeyboardButton(text="🛠️ Админ-панель", callback_data="admin_panel")],
+        [InlineKeyboardButton(text="📊 Все заявки", callback_data="admin_orders_btn")],
+        [InlineKeyboardButton(text="📥 Экспорт CSV", callback_data="admin_export_btn")],
         [InlineKeyboardButton(text="❓ Помощь", url="https://t.me/AmadeoMeder")],
     ])
 
@@ -106,6 +112,10 @@ def get_admin_panel():
         [
             InlineKeyboardButton(text="⚙️ Обновить курс", callback_data="admin_set_rate_btn"),
             InlineKeyboardButton(text="📈 Текущие курсы", callback_data="admin_status_btn"),
+        ],
+        [
+            InlineKeyboardButton(text="📥 Экспорт CSV", callback_data="admin_export_btn"),
+            InlineKeyboardButton(text="🎁 Рефералы", callback_data="admin_ref_btn"),
         ],
         [InlineKeyboardButton(text="◀️ Назад в меню", callback_data="menu_back")],
     ])
@@ -178,7 +188,46 @@ async def get_completed_orders_count():
     return sum(1 for o in orders if o['status'] == 'done')
 
 
-# ===== /start =====
+# ===== /start с реферальной ссылкой =====
+
+@router.message(CommandStart(deep_link=True))
+async def cmd_start_ref(message: Message, state: FSMContext):
+    """Обработка /start ref_12345"""
+    ref_code = message.text.split("_")[1] if "_" in message.text else None
+    await state.clear()
+    if ref_code and ref_code.isdigit():
+        referrer_id = int(ref_code)
+        if referrer_id != message.from_user.id:
+            from db import add_referral
+            added = await add_referral(referrer_id, message.from_user.id)
+            if added:
+                await bot.send_message(
+                    referrer_id,
+                    f"🎁 <b>По вашей ссылке зарегистрировался новый клиент!</b>\n\n"
+                    f"👤 @{message.from_user.username or message.from_user.id}\n"
+                    f"💰 Бонус {REFERRAL_BONUS} ₽ будет начислен после его первой сделки.",
+                    parse_mode="HTML"
+                )
+                logger.info(f"Реферал: {referrer_id} → {message.from_user.id}")
+
+    text = (
+        "🇨🇳 <b>CHINAPAY — ПЕРЕВОДЫ В КИТАЙ</b>\n\n"
+        "⚡ <b>5 МИНУТ</b> — средний перевод\n"
+        "💹 <b>от 12.7 ₽/¥</b> — дешевле рынка\n"
+        "🕐 <b>24/7</b> — работаем круглосуточно\n"
+        "🎁 <b>Первый перевод — скидка 5 коп</b>\n\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "👋 Добро пожаловать!\n\n"
+        "Выберите действие в меню ниже 👇"
+    )
+    keyboard = get_admin_menu() if is_admin(message.from_user.id) else get_client_menu()
+    img = get_image("welcome.png")
+    if img:
+        await message.answer_photo(photo=img, caption=text, reply_markup=keyboard, parse_mode="HTML")
+    else:
+        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+    logger.info(f"Пользователь {message.from_user.id} запустил /start (ref={ref_code})")
+
 
 @router.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
@@ -229,6 +278,16 @@ async def menu_calc(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "menu_order")
 async def menu_order(callback: CallbackQuery, state: FSMContext):
+    # ПРОВЕРКА НА СПАМ
+    from db import get_orders_last_hour, has_active_order
+    orders_count = await get_orders_last_hour(callback.from_user.id)
+    if orders_count >= MAX_ORDERS_PER_HOUR:
+        await callback.answer(f"Лимит: {MAX_ORDERS_PER_HOUR} заявок в час", show_alert=True)
+        return
+    if await has_active_order(callback.from_user.id):
+        await callback.answer("У вас уже есть активная заявка. Дождитесь её завершения.", show_alert=True)
+        return
+    
     await state.set_state(OrderState.waiting_amount)
     text = f"📝 <b>СОЗДАНИЕ ЗАЯВКИ</b>\n\nВведите сумму в юанях:\nМинимум: {MIN_AMOUNT} ¥"
     try:
@@ -254,6 +313,48 @@ async def menu_my_orders(callback: CallbackQuery):
     except:
         await callback.message.answer(text, parse_mode="HTML")
     await callback.answer()
+
+
+# ===== РЕФЕРАЛЬНАЯ ПРОГРАММА =====
+
+@router.callback_query(F.data == "menu_ref")
+async def menu_ref(callback: CallbackQuery):
+    ref_link = f"https://t.me/{(await bot.get_me()).username}?start=ref_{callback.from_user.id}"
+    from db import get_referral_stats
+    stats = await get_referral_stats(callback.from_user.id)
+    text = (
+        "🎁 <b>ПРИГЛАСИ ДРУГА</b>\n\n"
+        f"💰 Бонус: <b>{REFERRAL_BONUS} ₽</b> за каждого друга\n"
+        f"👥 Приглашено: <b>{stats['count']}</b>\n"
+        f"💵 Заработано: <b>{stats['total']:,.0f} ₽</b>\n\n"
+        f"🔗 <b>Ваша ссылка:</b>\n"
+        f"<code>{ref_link}</code>\n\n"
+        f"📋 <b>Как это работает:</b>\n"
+        f"1. Отправьте ссылку другу\n"
+        f"2. Друг создаёт заявку через вашу ссылку\n"
+        f"3. После выполнения его заявки — вам начисляется {REFERRAL_BONUS} ₽\n"
+        f"4. Бонус можно использовать как скидку на следующий перевод"
+    )
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML")
+    except:
+        await callback.message.answer(text, parse_mode="HTML")
+    await callback.answer()
+
+
+@router.message(Command("ref"))
+async def cmd_ref(message: Message):
+    ref_link = f"https://t.me/{(await bot.get_me()).username}?start=ref_{message.from_user.id}"
+    from db import get_referral_stats
+    stats = await get_referral_stats(message.from_user.id)
+    text = (
+        "🎁 <b>ВАША РЕФЕРАЛЬНАЯ ССЫЛКА</b>\n\n"
+        f"💰 Бонус: {REFERRAL_BONUS} ₽ за друга\n"
+        f"👥 Приглашено: {stats['count']}\n"
+        f"💵 Заработано: {stats['total']:,.0f} ₽\n\n"
+        f"🔗 Ссылка:\n<code>{ref_link}</code>"
+    )
+    await message.answer(text, parse_mode="HTML")
 
 
 @router.callback_query(F.data == "menu_back")
@@ -368,6 +469,49 @@ async def admin_status_btn(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.data == "admin_export_btn")
+async def admin_export_btn(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔒", show_alert=True)
+        return
+    from db import export_orders_csv
+    csv_data = await export_orders_csv()
+    csv_bytes = csv_data.encode("utf-8")
+    file = io.BytesIO(csv_bytes)
+    file.name = f"chinapay_orders_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+    file.seek(0)
+    await callback.message.answer_document(
+        document=file,
+        caption="📥 <b>Экспорт заявок</b>\n\nВсе заявки в формате CSV",
+        parse_mode="HTML"
+    )
+    await callback.answer("Экспорт готов")
+    logger.info(f"Админ {callback.from_user.id} выгрузил CSV")
+
+
+@router.callback_query(F.data == "admin_ref_btn")
+async def admin_ref_btn(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔒", show_alert=True)
+        return
+    from db import get_all_orders
+    orders = await get_all_orders()
+    ref_orders = [o for o in orders if o.get('referrer_id')]
+    total_bonuses = sum(1 for o in ref_orders if o['status'] == 'done') * REFERRAL_BONUS
+    text = (
+        "🎁 <b>РЕФЕРАЛЬНАЯ СТАТИСТИКА</b>\n\n"
+        f"📋 Заявок с рефералом: <b>{len(ref_orders)}</b>\n"
+        f"✅ Выполнено (бонус начислен): <b>{total_bonuses // REFERRAL_BONUS}</b>\n"
+        f"💰 Всего бонусов: <b>{total_bonuses} ₽</b>\n\n"
+        f"💵 Бонус за друга: <b>{REFERRAL_BONUS} ₽</b>"
+    )
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML")
+    except:
+        await callback.message.answer(text, parse_mode="HTML")
+    await callback.answer()
+
+
 # ===== КАЛЬКУЛЯТОР =====
 
 @router.message(Command("calc"))
@@ -424,7 +568,7 @@ async def process_amount(message: Message, state: FSMContext):
             f"💰 Получите: <b>{amount_yuan:,.2f} ¥</b>\n"
             f"💳 К оплате: <b>{total:,.2f} ₽</b>\n"
             f"💱 Курс: <code>{rate} ₽/¥</code>\n\n"
-            f"🎁 Первым — скидка 5 коп (применится в заявке)\n"
+            f"🎁 Первым — скидка 5 коп\n"
             f"⏱️ Время: <i>5-15 минут</i>"
         )
     else:
@@ -448,10 +592,18 @@ async def process_amount(message: Message, state: FSMContext):
         await message.answer(result, reply_markup=keyboard, parse_mode="HTML")
 
 
-# ===== ЗАЯВКИ (с выбором способа оплаты СБП/USDT) =====
+# ===== ЗАЯВКИ =====
 
 @router.message(Command("order"))
 async def cmd_order(message: Message, state: FSMContext):
+    from db import get_orders_last_hour, has_active_order
+    orders_count = await get_orders_last_hour(message.from_user.id)
+    if orders_count >= MAX_ORDERS_PER_HOUR:
+        await message.answer(f"⚠️ Лимит: {MAX_ORDERS_PER_HOUR} заявок в час. Попробуйте позже.", parse_mode="HTML")
+        return
+    if await has_active_order(message.from_user.id):
+        await message.answer("⚠️ У вас уже есть активная заявка. Дождитесь её завершения.", parse_mode="HTML")
+        return
     await state.set_state(OrderState.waiting_amount)
     await message.answer(f"📝 <b>ЗАЯВКА</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥", parse_mode="HTML")
 
@@ -521,16 +673,26 @@ async def order_contact(message: Message, state: FSMContext):
     base_rate = find_rate(amount, "RUB")
     total_rub = amount * base_rate
 
-    # Определяем нового клиента (нет прошлых заявок)
-    from db import add_order, get_user_orders
+    from db import add_order, get_user_orders, get_referrer_id, add_referral_bonus
     past_orders = await get_user_orders(message.from_user.id)
     is_new = (len(past_orders) == 0)
+
+    # Проверяем реферала и начисляем бонус
+    referrer_id = await get_referrer_id(message.from_user.id)
+    referrer_bonus = 0
+    if referrer_id:
+        referrer_bonus = REFERRAL_BONUS
+        await add_referral_bonus(referrer_id, referrer_bonus)
+        logger.info(f"Начислен бонус {referrer_bonus} ₽ рефереру {referrer_id}")
 
     discount_text = ""
     if is_new:
         discount = amount * NEW_CLIENT_DISCOUNT
         total_rub = round(total_rub - discount, 2)
         discount_text = f"\n🎁 <b>Скидка нового клиента: −{discount:,.2f} ₽</b>"
+    if referrer_bonus > 0:
+        total_rub = round(total_rub - referrer_bonus, 2)
+        discount_text += f"\n🎁 <b>Бонус за друга: −{referrer_bonus} ₽</b>"
 
     usdt_amount = round(total_rub / USDT_RUB_RATE, 2)
     effective_rate = round(total_rub / amount, 2)
@@ -545,12 +707,12 @@ async def order_contact(message: Message, state: FSMContext):
         requisites=data["requisites"],
         contact=message.text,
         qr=data.get("qr", ""),
+        referrer_id=referrer_id,
     )
 
     await state.clear()
     completed_count = await get_completed_orders_count()
 
-    # Формируем блок оплаты (СБП + USDT)
     pay_block = "━━━━━━━━━━━━━━━━━━━━\n🔐 <b>ОПЛАТА (выберите способ):</b>\n\n"
     if SBP_PHONE:
         pay_block += (
@@ -578,7 +740,6 @@ async def order_contact(message: Message, state: FSMContext):
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🛡️ <b>ГАРАНТИИ:</b>\n"
         f"✅ Выполнено сделок: <b>{completed_count}</b>\n"
-        f"⭐ Отзывы: {REVIEW_CHANNEL}\n"
         f"💬 Поддержка: @AmadeoMeder\n\n"
         f"⏱️ Среднее время: 5-15 минут"
     )
@@ -590,11 +751,11 @@ async def order_contact(message: Message, state: FSMContext):
     else:
         await message.answer(result_text, reply_markup=keyboard, parse_mode="HTML")
 
-    # Уведомление админу
     admin_keyboard = get_payment_confirm_keyboard(order_id, message.from_user.id)
     admin_text = (
         f"🆕 <b>Новая заявка #{order_id}!</b>\n\n"
-        f"👤 <b>От:</b> @{message.from_user.username or 'без username'}{' 🎁НОВЫЙ' if is_new else ''}\n"
+        f"👤 <b>От:</b> @{message.from_user.username or 'без username'}{' 🎁НОВЫЙ' if is_new else ''}"
+        f"{' (реферал)' if referrer_id else ''}\n"
         f"💰 <b>Сумма:</b> {amount:,.2f} ¥\n"
         f"💳 <b>К оплате:</b> {total_rub:,.2f} ₽ ({usdt_amount} USDT)\n"
         f"💱 <b>Курс:</b> {effective_rate} ₽/¥\n\n"
@@ -614,7 +775,7 @@ async def order_contact(message: Message, state: FSMContext):
         if qr and qr.startswith("http"):
             admin_text += f"\n\n🔗 <b>QR:</b> {qr}"
         await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
-    logger.info(f"Создана заявка #{order_id} (новый={is_new})")
+    logger.info(f"Создана заявка #{order_id} (новый={is_new}, реферал={referrer_id})")
 
 
 @router.message(Command("my_orders"))
@@ -634,12 +795,12 @@ async def cmd_my_orders(message: Message):
 @router.message(Command("admin_orders"))
 async def cmd_admin_orders(message: Message):
     if not is_admin(message.from_user.id):
-        await message.answer("🔒")
+        await message.answer("🔒 Доступ запрещён.")
         return
     from db import get_all_orders
     orders = await get_all_orders()
     if not orders:
-        await message.answer("📋 Нет заявок")
+        await message.answer("📋 Заявок пока нет.")
         return
     for o in orders:
         s = STATUS_MAP.get(o['status'], "")
@@ -648,6 +809,27 @@ async def cmd_admin_orders(message: Message):
             f"💰 {o['amount_yuan']:,.0f} ¥\n💳 {o['total']:,.0f} ₽\n📊 {s}"
         )
         await message.answer(text, parse_mode="HTML")
+
+
+# ===== КОМАНДА ЭКСПОРТА =====
+
+@router.message(Command("export"))
+async def cmd_export(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("🔒 Доступ запрещён.")
+        return
+    from db import export_orders_csv
+    csv_data = await export_orders_csv()
+    csv_bytes = csv_data.encode("utf-8")
+    file = io.BytesIO(csv_bytes)
+    file.name = f"chinapay_orders_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+    file.seek(0)
+    await message.answer_document(
+        document=file,
+        caption="📥 <b>Экспорт заявок</b>\n\nВсе заявки в формате CSV",
+        parse_mode="HTML"
+    )
+    logger.info(f"Админ {message.from_user.id} выгрузил CSV")
 
 
 # ===== КНОПКИ ОПЛАТЫ =====
@@ -739,10 +921,26 @@ async def cb_done(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
         await callback.answer("🔒", show_alert=True)
         return
-    from db import update_order_status, get_order
+    from db import update_order_status, get_order, get_referrer_id, add_referral_bonus
     order_id = int(callback.data.split("_")[1])
-    await update_order_status(order_id, "done")
     order = await get_order(order_id)
+    await update_order_status(order_id, "done")
+    
+    # Начисляем бонус рефереру при выполнении заявки
+    referrer_id = order.get('referrer_id') if 'referrer_id' in order.keys() else None
+    if referrer_id:
+        await add_referral_bonus(referrer_id, REFERRAL_BONUS)
+        try:
+            await bot.send_message(
+                referrer_id,
+                f"🎁 <b>Бонус {REFERRAL_BONUS} ₽ начислен!</b>\n\n"
+                f"Ваш друг завершил сделку #{order_id}.\n"
+                f"Бонус будет применён как скидка на следующий перевод.",
+                parse_mode="HTML"
+            )
+        except:
+            pass
+    
     kb = get_order_actions(order_id, order['user_id'])
     try:
         if callback.message.caption:
@@ -847,11 +1045,11 @@ async def cmd_help(message: Message, state: FSMContext):
         "❓ <b>ПОМОЩЬ</b>\n\n"
         "🇨🇳 <b>ChinaPay</b> — переводы в Китай\n\n"
         "📋 <b>Команды:</b>\n"
-        "/calc — курс\n/order — заявка\n/my_orders — мои заявки\n/help — справка\n\n"
+        "/calc — курс\n/order — заявка\n/my_orders — мои заявки\n/ref — пригласить друга\n/help — справка\n\n"
         "💰 Минимум: 500 ¥\n⏱️ Время: 5-15 мин\n🕐 Работаем: <b>24/7</b>\n"
         "💳 Оплата: <b>СБП</b> или <b>USDT</b>\n🎁 Первым — скидка 5 коп\n\n"
         "🛡️ <b>Гарант:</b> деньги заморожены до подтверждения получения юаней\n\n"
-        f"⭐ Отзывы: {REVIEW_CHANNEL}\n📞 Поддержка: @AmadeoMeder"
+        f"📞 Поддержка: @AmadeoMeder"
     )
     await message.answer(text, reply_markup=get_client_menu(), parse_mode="HTML")
 
