@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID"))
 CHANNEL_ID = os.getenv("CHANNEL_ID")
+WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "")
+USDT_RUB_RATE = float(os.getenv("USDT_RUB_RATE", "90"))
 
 RATES = {
     "RUB": {500: 12.9, 5000: 12.8, 10000: 12.7},
@@ -57,6 +59,16 @@ def get_image(path):
     if os.path.exists(path):
         return FSInputFile(path)
     return None
+
+
+STATUS_MAP = {
+    "new": "🆕 Новая",
+    "pending_payment": "💳 Ожидает оплаты",
+    "paid": "✅ Оплата получена",
+    "in_work": "⏳ В работе",
+    "done": "✅ Выполнена",
+    "cancelled": "❌ Отменена",
+}
 
 
 def get_client_menu():
@@ -104,6 +116,23 @@ def get_currency_keyboard():
 def get_back_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="◀️ Назад", callback_data="menu_back")],
+    ])
+
+
+def get_payment_keyboard(order_id):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💳 Я оплатил", callback_data=f"paid_{order_id}")],
+        [InlineKeyboardButton(text="◀️ В меню", callback_data="menu_back")],
+    ])
+
+
+def get_payment_confirm_keyboard(order_id, user_id):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ Оплата получена", callback_data=f"confirm_{order_id}"),
+            InlineKeyboardButton(text="❌ Отменена", callback_data=f"cancel_{order_id}"),
+        ],
+        [InlineKeyboardButton(text="💬 Написать клиенту", url=f"tg://user?id={user_id}")],
     ])
 
 
@@ -199,7 +228,7 @@ async def menu_my_orders(callback: CallbackQuery):
     else:
         text = "📋 <b>МОИ ЗАЯВКИ</b>\n\n"
         for o in orders:
-            s = {"new": "🆕", "in_work": "⏳", "done": "✅", "cancelled": "❌"}.get(o['status'], "")
+            s = STATUS_MAP.get(o['status'], "")
             text += f"{s} #{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽\n"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
@@ -251,7 +280,7 @@ async def admin_orders_btn(callback: CallbackQuery):
     else:
         text = "📋 <b>Все заявки:</b>\n\n"
         for o in orders:
-            s = {"new": "🆕", "in_work": "⏳", "done": "✅", "cancelled": "❌"}.get(o['status'], "")
+            s = STATUS_MAP.get(o['status'], "")
             text += f"{s} #{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽\n"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
@@ -435,6 +464,7 @@ async def order_contact(message: Message, state: FSMContext):
     amount = data["amount_yuan"]
     rate = find_rate(amount, "RUB")
     total = amount * rate
+    usdt_amount = round(total / USDT_RUB_RATE, 2)
 
     from db import add_order
     order_id = await add_order(
@@ -451,26 +481,34 @@ async def order_contact(message: Message, state: FSMContext):
     await state.clear()
     result_text = (
         f"✅ <b>Заявка #{order_id} создана!</b>\n\n"
-        f"💰 Сумма: <b>{amount:,.2f} ¥</b>\n"
+        f"💰 К получению: <b>{amount:,.2f} ¥</b>\n"
         f"💳 К оплате: <b>{total:,.2f} ₽</b>\n"
         f"💱 Курс: <code>{rate} ₽/¥</code>\n\n"
-        f"⏱️ Менеджер свяжется в течение 30 минут."
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"🔐 <b>ОПЛАТА ЧЕРЕЗ ГАРАНТ</b>\n\n"
+        f"Отправьте <b>{usdt_amount} USDT (TRC20)</b>\n"
+        f"на адрес:\n"
+        f"<code>{WALLET_ADDRESS}</code>\n\n"
+        f"После оплаты нажмите «💳 Я оплатил» —\n"
+        f"менеджер проверит и запустит перевод.\n\n"
+        f"⏱️ Среднее время: 5-15 минут"
     )
     img = get_image("order.png")
     if img:
-        await message.answer_photo(photo=img, caption=result_text, reply_markup=get_client_menu(), parse_mode="HTML")
+        await message.answer_photo(photo=img, caption=result_text, reply_markup=get_payment_keyboard(order_id), parse_mode="HTML")
     else:
-        await message.answer(result_text, reply_markup=get_client_menu(), parse_mode="HTML")
+        await message.answer(result_text, reply_markup=get_payment_keyboard(order_id), parse_mode="HTML")
 
-    admin_keyboard = get_order_actions(order_id, message.from_user.id)
+    admin_keyboard = get_payment_confirm_keyboard(order_id, message.from_user.id)
     admin_text = (
         f"🆕 <b>Новая заявка #{order_id}!</b>\n\n"
         f"👤 <b>От:</b> @{message.from_user.username or 'без username'}\n"
         f"💰 <b>Сумма:</b> {amount:,.2f} ¥\n"
-        f"💳 <b>К оплате:</b> {total:,.2f} ₽\n"
+        f"💳 <b>К оплате:</b> {total:,.2f} ₽ ({usdt_amount} USDT)\n"
         f"💱 <b>Курс:</b> {rate} ₽/¥\n\n"
         f"📋 <b>Реквизиты:</b>\n{data['requisites']}\n\n"
         f"📞 <b>Контакт:</b> {message.text}\n\n"
+        f"📊 <b>Статус:</b> 💳 Ожидает оплаты\n\n"
         f"⏰ <i>{datetime.now().strftime('%d.%m.%Y %H:%M')}</i>"
     )
     admin_img = get_image("admin.png")
@@ -490,7 +528,7 @@ async def cmd_my_orders(message: Message):
         return
     text = "📋 <b>Ваши заявки:</b>\n\n"
     for o in orders:
-        s = {"new": "🆕", "in_work": "⏳", "done": "✅", "cancelled": "❌"}.get(o['status'], "")
+        s = STATUS_MAP.get(o['status'], "")
         text += f"{s} #{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽\n"
     await message.answer(text, parse_mode="HTML")
 
@@ -506,7 +544,7 @@ async def cmd_admin_orders(message: Message):
         await message.answer("📋 Нет заявок")
         return
     for o in orders:
-        s = {"new": "🆕", "in_work": "⏳", "done": "✅", "cancelled": "❌"}.get(o['status'], "")
+        s = STATUS_MAP.get(o['status'], "")
         text = (
             f"📋 <b>#{o['id']}</b>\n"
             f"👤 @{o['username']}\n"
@@ -515,6 +553,59 @@ async def cmd_admin_orders(message: Message):
             f"📊 {s}"
         )
         await message.answer(text, parse_mode="HTML")
+
+
+# ===== КНОПКИ ОПЛАТЫ (клиент + админ) =====
+
+@router.callback_query(F.data.startswith("paid_"))
+async def cb_paid(callback: CallbackQuery):
+    from db import update_order_status, get_order
+    order_id = int(callback.data.split("_")[1])
+    order = await get_order(order_id)
+    if callback.from_user.id != order['user_id']:
+        await callback.answer("Это не ваша заявка", show_alert=True)
+        return
+    await update_order_status(order_id, "pending_payment")
+    try:
+        if callback.message.caption:
+            await callback.message.edit_caption(caption=callback.message.caption + "\n\n💳 Вы подтвердили оплату. Ждём проверки менеджером.", parse_mode="HTML")
+        else:
+            await callback.message.edit_text(callback.message.text + "\n\n💳 Оплата подтверждена. Ждём проверки.")
+    except:
+        pass
+    await bot.send_message(
+        ADMIN_ID,
+        f"💳 <b>Клиент подтвердил оплату!</b>\n\nЗаявка #{order_id}\n@{order['username']}\nПроверьте транзакцию и подтвердите.",
+        reply_markup=get_payment_confirm_keyboard(order_id, order['user_id']),
+        parse_mode="HTML",
+    )
+    await callback.answer("Отправлено менеджеру")
+    logger.info(f"Заявка #{order_id} → ожидает проверки оплаты")
+
+
+@router.callback_query(F.data.startswith("confirm_"))
+async def cb_confirm(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔒", show_alert=True)
+        return
+    from db import update_order_status, get_order
+    order_id = int(callback.data.split("_")[1])
+    order = await get_order(order_id)
+    await update_order_status(order_id, "paid")
+    kb = get_order_actions(order_id, order['user_id'])
+    try:
+        if callback.message.caption:
+            await callback.message.edit_caption(caption=callback.message.caption + "\n\n✅ Оплата получена. Можно переводить юани.", reply_markup=kb, parse_mode="HTML")
+        else:
+            await callback.message.edit_text(callback.message.text + "\n\n✅ Оплата получена.", reply_markup=kb)
+    except:
+        pass
+    try:
+        await bot.send_message(order['user_id'], f"✅ Оплата #{order_id} получена! Запускаем перевод в Китай.")
+    except:
+        pass
+    await callback.answer("Подтверждено")
+    logger.info(f"Заявка #{order_id} → оплата получена")
 
 
 # ===== КНОПКИ АДМИНА (В РАБОТУ / ВЫПОЛНЕНА / ОТМЕНЕНА) =====
