@@ -21,13 +21,18 @@ ADMIN_ID = int(os.getenv("ADMIN_ID"))
 CHANNEL_ID = os.getenv("CHANNEL_ID")
 WALLET_ADDRESS = os.getenv("WALLET_ADDRESS", "")
 USDT_RUB_RATE = float(os.getenv("USDT_RUB_RATE", "90"))
+SBP_PHONE = os.getenv("SBP_PHONE", "")
+SBP_BANK = os.getenv("SBP_BANK", "")
+REVIEW_CHANNEL = os.getenv("REVIEW_CHANNEL", "@chinapay_reviews")
 
+# Сетка из 5 порогов (дешевле рынка конкурента 13.45+)
 RATES = {
-    "RUB": {500: 12.9, 5000: 12.8, 10000: 12.7},
-    "USDT": {500: 6.7, 1000: 6.75, 5000: 6.8},
+    "RUB": {500: 12.9, 1000: 12.85, 3000: 12.8, 10000: 12.75, 30000: 12.7},
+    "USDT": {500: 6.7, 1000: 6.75, 3000: 6.8, 10000: 6.85, 30000: 6.9},
 }
 
 MIN_AMOUNT = 500
+NEW_CLIENT_DISCOUNT = 0.05  # 5 копеек скидки за юань первому клиенту
 
 bot = Bot(token=BOT_TOKEN)
 storage = MemoryStorage()
@@ -181,8 +186,9 @@ async def cmd_start(message: Message, state: FSMContext):
     text = (
         "🇨🇳 <b>CHINAPAY — ПЕРЕВОДЫ В КИТАЙ</b>\n\n"
         "⚡ <b>5 МИНУТ</b> — средний перевод\n"
-        "🛡️ <b>ГАРАНТ</b> — эскроу-защита\n"
-        "💹 <b>ВЫГОДНЫЙ КУРС</b> — от 12.7 ₽/¥\n\n"
+        "💹 <b>от 12.7 ₽/¥</b> — дешевле рынка\n"
+        "🕐 <b>24/7</b> — работаем круглосуточно\n"
+        "🎁 <b>Первый перевод — скидка 5 коп</b>\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
         "👋 Добро пожаловать!\n\n"
         "Выберите действие в меню ниже 👇"
@@ -255,7 +261,7 @@ async def menu_back(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     text = (
         "🇨🇳 <b>CHINAPAY — ПЕРЕВОДЫ В КИТАЙ</b>\n\n"
-        "⚡ <b>5 МИНУТ</b> | 🛡️ <b>ГАРАНТ</b> | 💹 <b>КУРС от 12.7</b>\n\n"
+        "⚡ 5 МИН | 💹 от 12.7 ₽/¥ | 🕐 24/7 | 🎁 скидка первым\n\n"
         "Выберите действие 👇"
     )
     keyboard = get_admin_menu() if is_admin(callback.from_user.id) else get_client_menu()
@@ -336,7 +342,7 @@ async def admin_set_rate_btn(callback: CallbackQuery, state: FSMContext):
         await callback.answer("🔒", show_alert=True)
         return
     await state.set_state(AdminState.waiting_new_rate)
-    text = "⚙️ <b>Обновить курс</b>\n\nФормат:\n<code>500:12.9, 5000:12.8, 10000:12.7</code>"
+    text = "⚙️ <b>Обновить курс</b>\n\nФормат:\n<code>500:12.9, 1000:12.85, 3000:12.8, 10000:12.75, 30000:12.7</code>"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
@@ -418,6 +424,7 @@ async def process_amount(message: Message, state: FSMContext):
             f"💰 Получите: <b>{amount_yuan:,.2f} ¥</b>\n"
             f"💳 К оплате: <b>{total:,.2f} ₽</b>\n"
             f"💱 Курс: <code>{rate} ₽/¥</code>\n\n"
+            f"🎁 Первым — скидка 5 коп (применится в заявке)\n"
             f"⏱️ Время: <i>5-15 минут</i>"
         )
     else:
@@ -441,7 +448,7 @@ async def process_amount(message: Message, state: FSMContext):
         await message.answer(result, reply_markup=keyboard, parse_mode="HTML")
 
 
-# ===== ЗАЯВКИ (с загрузкой QR магазина) =====
+# ===== ЗАЯВКИ (с выбором способа оплаты СБП/USDT) =====
 
 @router.message(Command("order"))
 async def cmd_order(message: Message, state: FSMContext):
@@ -462,10 +469,8 @@ async def order_amount(message: Message, state: FSMContext):
     await state.update_data(amount_yuan=amount)
     await state.set_state(OrderState.waiting_requisites)
     await message.answer(
-        "✅ Сумма принята.\n\n"
-        "📋 <b>Отправьте реквизиты получателя в Китае:</b>\n"
-        "- Номер AliPay или WeChat\n"
-        "- ФИО получателя",
+        "✅ Сумма принята.\n\n📋 <b>Реквизиты получателя в Китае:</b>\n"
+        "- Номер AliPay или WeChat\n- ФИО получателя",
         parse_mode="HTML"
     )
 
@@ -475,11 +480,9 @@ async def order_requisites(message: Message, state: FSMContext):
     await state.update_data(requisites=message.text)
     await state.set_state(OrderState.waiting_qr)
     await message.answer(
-        "✅ Реквизиты приняты.\n\n"
-        "📷 <b>Отправьте фото QR-кода магазина</b>\n"
+        "✅ Реквизиты приняты.\n\n📷 <b>Отправьте фото QR-кода магазина</b>\n"
         "(AliPay / WeChat QR для оплаты)\n\n"
-        "Я оплачу перевод по этому QR.\n"
-        "Если QR нет — нажмите «Пропустить».",
+        "Я оплачу перевод по этому QR.\nЕсли QR нет — нажмите «Пропустить».",
         reply_markup=get_qr_keyboard(),
         parse_mode="HTML"
     )
@@ -490,7 +493,7 @@ async def skip_qr(callback: CallbackQuery, state: FSMContext):
     await state.update_data(qr="")
     await state.set_state(OrderState.waiting_contact)
     try:
-        await callback.message.edit_text("⏭️ QR пропущен.\n\nОставьте ваш контакт для связи (@username или телефон):")
+        await callback.message.edit_text("⏭️ QR пропущен.\n\nОставьте ваш контакт (@username или телефон):")
     except:
         await callback.message.answer("⏭️ QR пропущен.\n\nОставьте ваш контакт (@username или телефон):")
     await callback.answer()
@@ -501,62 +504,81 @@ async def order_qr_photo(message: Message, state: FSMContext):
     qr_file_id = message.photo[-1].file_id
     await state.update_data(qr=qr_file_id)
     await state.set_state(OrderState.waiting_contact)
-    await message.answer("✅ QR получен.\n\nОставьте ваш контакт для связи (@username или телефон):")
+    await message.answer("✅ QR получен.\n\nОставьте ваш контакт (@username или телефон):")
 
 
 @router.message(OrderState.waiting_qr, F.text)
 async def order_qr_text(message: Message, state: FSMContext):
-    # Если клиент прислал ссылку на QR — сохраняем как URL
     await state.update_data(qr=message.text.strip())
     await state.set_state(OrderState.waiting_contact)
-    await message.answer("✅ QR получен.\n\nОставьте ваш контакт для связи (@username или телефон):")
+    await message.answer("✅ QR получен.\n\nОставьте ваш контакт (@username или телефон):")
 
 
 @router.message(OrderState.waiting_contact)
 async def order_contact(message: Message, state: FSMContext):
     data = await state.get_data()
     amount = data["amount_yuan"]
-    rate = find_rate(amount, "RUB")
-    total = amount * rate
-    usdt_amount = round(total / USDT_RUB_RATE, 2)
-    qr = data.get("qr", "")
+    base_rate = find_rate(amount, "RUB")
+    total_rub = amount * base_rate
 
-    from db import add_order
+    # Определяем нового клиента (нет прошлых заявок)
+    from db import add_order, get_user_orders
+    past_orders = await get_user_orders(message.from_user.id)
+    is_new = (len(past_orders) == 0)
+
+    discount_text = ""
+    if is_new:
+        discount = amount * NEW_CLIENT_DISCOUNT
+        total_rub = round(total_rub - discount, 2)
+        discount_text = f"\n🎁 <b>Скидка нового клиента: −{discount:,.2f} ₽</b>"
+
+    usdt_amount = round(total_rub / USDT_RUB_RATE, 2)
+    effective_rate = round(total_rub / amount, 2)
+
     order_id = await add_order(
         user_id=message.from_user.id,
         username=message.from_user.username or "no_username",
         amount_yuan=amount,
         currency="RUB",
-        rate=rate,
-        total=total,
+        rate=effective_rate,
+        total=total_rub,
         requisites=data["requisites"],
         contact=message.text,
-        qr=qr,
+        qr=data.get("qr", ""),
     )
 
     await state.clear()
     completed_count = await get_completed_orders_count()
 
+    # Формируем блок оплаты (СБП + USDT)
+    pay_block = "━━━━━━━━━━━━━━━━━━━━\n🔐 <b>ОПЛАТА (выберите способ):</b>\n\n"
+    if SBP_PHONE:
+        pay_block += (
+            f"1️⃣ <b>СБП — рубли, мгновенно:</b>\n"
+            f"   🏦 Банк: <b>{SBP_BANK}</b>\n"
+            f"   📱 Телефон: <code>{SBP_PHONE}</code>\n"
+            f"   💳 Сумма: <b>{total_rub:,.2f} ₽</b>\n\n"
+        )
+    if WALLET_ADDRESS:
+        pay_block += (
+            f"2️⃣ <b>USDT (TRC20):</b>\n"
+            f"   📍 Адрес: <code>{WALLET_ADDRESS}</code>\n"
+            f"   💵 Сумма: <b>{usdt_amount} USDT</b>\n\n"
+        )
+    if not SBP_PHONE and not WALLET_ADDRESS:
+        pay_block += "⚠️ Способы оплаты не настроены. Свяжитесь с @AmadeoMeder\n\n"
+
     result_text = (
         f"✅ <b>Заявка #{order_id} создана!</b>\n\n"
         f"💰 К получению: <b>{amount:,.2f} ¥</b>\n"
-        f"💳 К оплате: <b>{total:,.2f} ₽</b>\n"
-        f"💱 Курс: <code>{rate} ₽/¥</code>\n\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🔐 <b>ОПЛАТА ЧЕРЕЗ ГАРАНТ</b>\n\n"
-    )
-    if WALLET_ADDRESS:
-        result_text += (
-            f"Отправьте <b>{usdt_amount} USDT (TRC20)</b>\n"
-            f"на адрес:\n<code>{WALLET_ADDRESS}</code>\n\n"
-        )
-    else:
-        result_text += "⚠️ Адрес кошелька не настроен. Свяжитесь с @AmadeoMeder\n\n"
-    result_text += (
+        f"💳 К оплате: <b>{total_rub:,.2f} ₽</b>\n"
+        f"💱 Курс: <code>{effective_rate} ₽/¥</code>{discount_text}\n\n"
+        f"{pay_block}"
         f"После оплаты нажмите «💳 Я оплатил».\n\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🛡️ <b>ГАРАНТИИ:</b>\n"
         f"✅ Выполнено сделок: <b>{completed_count}</b>\n"
+        f"⭐ Отзывы: {REVIEW_CHANNEL}\n"
         f"💬 Поддержка: @AmadeoMeder\n\n"
         f"⏱️ Среднее время: 5-15 минут"
     )
@@ -568,36 +590,31 @@ async def order_contact(message: Message, state: FSMContext):
     else:
         await message.answer(result_text, reply_markup=keyboard, parse_mode="HTML")
 
-    # ===== Уведомление админу (с фото QR магазина) =====
+    # Уведомление админу
     admin_keyboard = get_payment_confirm_keyboard(order_id, message.from_user.id)
     admin_text = (
         f"🆕 <b>Новая заявка #{order_id}!</b>\n\n"
-        f"👤 <b>От:</b> @{message.from_user.username or 'без username'}\n"
+        f"👤 <b>От:</b> @{message.from_user.username or 'без username'}{' 🎁НОВЫЙ' if is_new else ''}\n"
         f"💰 <b>Сумма:</b> {amount:,.2f} ¥\n"
-        f"💳 <b>К оплате:</b> {total:,.2f} ₽ ({usdt_amount} USDT)\n"
-        f"💱 <b>Курс:</b> {rate} ₽/¥\n\n"
+        f"💳 <b>К оплате:</b> {total_rub:,.2f} ₽ ({usdt_amount} USDT)\n"
+        f"💱 <b>Курс:</b> {effective_rate} ₽/¥\n\n"
         f"📋 <b>Реквизиты получателя:</b>\n{data['requisites']}\n\n"
         f"📞 <b>Контакт:</b> {message.text}\n\n"
         f"📊 <b>Статус:</b> 💳 Ожидает оплаты\n\n"
         f"⏰ <i>{datetime.now().strftime('%d.%m.%Y %H:%M')}</i>"
     )
-
-    if qr and qr.startswith("http"):
-        # Ссылка на QR
-        admin_text += f"\n\n🔗 <b>QR-код:</b> {qr}"
-        await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
-    elif qr:
-        # Фото QR (file_id) — отправляем картинку админу
+    qr = data.get("qr", "")
+    if qr and not qr.startswith("http"):
         try:
             await bot.send_photo(ADMIN_ID, photo=qr, caption=admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
         except Exception as e:
-            logger.error(f"Не удалось отправить QR админу: {e}")
+            logger.error(f"Не удалось отправить QR: {e}")
             await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
     else:
-        # QR нет — обычный текст
+        if qr and qr.startswith("http"):
+            admin_text += f"\n\n🔗 <b>QR:</b> {qr}"
         await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
-
-    logger.info(f"Создана заявка #{order_id}")
+    logger.info(f"Создана заявка #{order_id} (новый={is_new})")
 
 
 @router.message(Command("my_orders"))
@@ -627,11 +644,8 @@ async def cmd_admin_orders(message: Message):
     for o in orders:
         s = STATUS_MAP.get(o['status'], "")
         text = (
-            f"📋 <b>#{o['id']}</b>\n"
-            f"👤 @{o['username']}\n"
-            f"💰 {o['amount_yuan']:,.0f} ¥\n"
-            f"💳 {o['total']:,.0f} ₽\n"
-            f"📊 {s}"
+            f"📋 <b>#{o['id']}</b>\n👤 @{o['username']}\n"
+            f"💰 {o['amount_yuan']:,.0f} ¥\n💳 {o['total']:,.0f} ₽\n📊 {s}"
         )
         await message.answer(text, parse_mode="HTML")
 
@@ -654,9 +668,8 @@ async def cb_paid(callback: CallbackQuery):
             await callback.message.edit_text(callback.message.text + "\n\n💳 Оплата подтверждена. Ждём проверки.")
     except:
         pass
-    # Админу — снова показываем QR магазина, если есть
     admin_keyboard = get_payment_confirm_keyboard(order_id, order['user_id'])
-    admin_msg = f"💳 <b>Клиент подтвердил оплату!</b>\n\nЗаявка #{order_id}\n@{order['username']}\nПроверьте и подтвердите."
+    admin_msg = f"💳 <b>Клиент подтвердил оплату!</b>\n\nЗаявка #{order_id}\n@{order['username']}\nПроверьте СБП/USDT и подтвердите."
     qr = order['qr'] if 'qr' in order.keys() else ""
     if qr and not qr.startswith("http"):
         try:
@@ -739,7 +752,7 @@ async def cb_done(callback: CallbackQuery):
     except:
         pass
     try:
-        await bot.send_message(order['user_id'], f"✅ Заявка #{order_id} выполнена! Спасибо.")
+        await bot.send_message(order['user_id'], f"✅ Заявка #{order_id} выполнена! Спасибо. ⭐ Оставьте отзыв: {REVIEW_CHANNEL}")
     except:
         pass
     await callback.answer("✅ Обновлено")
@@ -764,7 +777,7 @@ async def cb_cancel(callback: CallbackQuery):
     except:
         pass
     try:
-        await bot.send_message(order['user_id'], f"❌ Заявка #{order_id} отменена.")
+        await bot.send_message(order['user_id'], f"❌ Заявка #{order_id} отменена. По вопросам: @AmadeoMeder")
     except:
         pass
     await callback.answer("✅ Обновлено")
@@ -779,7 +792,7 @@ async def cmd_set_rate(message: Message, state: FSMContext):
         await message.answer("🔒")
         return
     await state.set_state(AdminState.waiting_new_rate)
-    await message.answer("⚙️ <b>Курс RUB</b>\n\nФормат:\n<code>500:12.9, 5000:12.8, 10000:12.7</code>", parse_mode="HTML")
+    await message.answer("⚙️ <b>Курс RUB</b>\n\nФормат:\n<code>500:12.9, 1000:12.85, 3000:12.8, 10000:12.75, 30000:12.7</code>", parse_mode="HTML")
 
 
 @router.message(AdminState.waiting_new_rate)
@@ -821,10 +834,8 @@ async def cmd_stats(message: Message):
     done_count = sum(1 for o in orders if o['status'] == 'done')
     text = (
         "📊 <b>СТАТИСТИКА</b>\n\n"
-        f"📋 Всего: <b>{len(orders)}</b>\n"
-        f"🆕 Новых: <b>{new_count}</b>\n"
-        f"✅ Выполнено: <b>{done_count}</b>\n\n"
-        f"💰 Оборот: {total_sum:,.0f} ¥ / {total_rub:,.0f} ₽"
+        f"📋 Всего: <b>{len(orders)}</b>\n🆕 Новых: <b>{new_count}</b>\n"
+        f"✅ Выполнено: <b>{done_count}</b>\n\n💰 Оборот: {total_sum:,.0f} ¥ / {total_rub:,.0f} ₽"
     )
     await message.answer(text, parse_mode="HTML")
 
@@ -836,14 +847,11 @@ async def cmd_help(message: Message, state: FSMContext):
         "❓ <b>ПОМОЩЬ</b>\n\n"
         "🇨🇳 <b>ChinaPay</b> — переводы в Китай\n\n"
         "📋 <b>Команды:</b>\n"
-        "/calc — курс\n"
-        "/order — заявка\n"
-        "/my_orders — мои заявки\n"
-        "/help — справка\n\n"
-        "💰 Минимум: 500 ¥\n"
-        "⏱️ Время: 5-15 мин\n"
-        "🔒 Гарантия: эскроу\n\n"
-        "📞 Поддержка: @AmadeoMeder"
+        "/calc — курс\n/order — заявка\n/my_orders — мои заявки\n/help — справка\n\n"
+        "💰 Минимум: 500 ¥\n⏱️ Время: 5-15 мин\n🕐 Работаем: <b>24/7</b>\n"
+        "💳 Оплата: <b>СБП</b> или <b>USDT</b>\n🎁 Первым — скидка 5 коп\n\n"
+        "🛡️ <b>Гарант:</b> деньги заморожены до подтверждения получения юаней\n\n"
+        f"⭐ Отзывы: {REVIEW_CHANNEL}\n📞 Поддержка: @AmadeoMeder"
     )
     await message.answer(text, reply_markup=get_client_menu(), parse_mode="HTML")
 
@@ -852,12 +860,12 @@ async def post_rates_to_channel():
     if not CHANNEL_ID:
         return
     now = datetime.now().strftime("%d.%m.%Y %H:%M")
-    text = f"📊 <b>Курсы на {now}</b>\n\n🇷🇺 RUB→¥:\n"
+    text = f"📊 <b>Курсы ChinaPay на {now}</b>\n\n🇷🇺 <b>Рубли → Юани:</b>\n"
     for t, r in sorted(RATES["RUB"].items()):
-        text += f"  от {t:,}¥ — {r} ₽\n"
-    text += "\n💵 USDT→¥:\n"
+        text += f"  от {t:,}¥ — {r} ₽/¥\n"
+    text += "\n💵 <b>USDT → Юани:</b>\n"
     for t, r in sorted(RATES["USDT"].items()):
-        text += f"  от {t:,}¥ — {r} ¥\n"
+        text += f"  от {t:,}¥ — {r} ¥/USDT\n"
     try:
         await bot.send_message(CHANNEL_ID, text, parse_mode="HTML")
     except Exception as e:
