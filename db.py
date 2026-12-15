@@ -37,6 +37,7 @@ async def init_db():
             )
         """)
         await db.commit()
+        print(f"✅ База данных инициализирована: {DB_PATH}")
 
 
 async def add_order(user_id, username, amount_yuan, currency, rate, total,
@@ -82,12 +83,12 @@ async def update_order_status(order_id, status):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("UPDATE orders SET status = ? WHERE id = ?", (status, order_id))
         await db.commit()
+        print(f"✅ Статус заявки #{order_id} изменён на: {status}")
 
 
 # ===== ЗАЩИТА ОТ СПАМА =====
 
 async def get_orders_last_hour(user_id):
-    """Количество заявок за последний час"""
     hour_ago = (datetime.now() - timedelta(hours=1)).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
@@ -99,7 +100,6 @@ async def get_orders_last_hour(user_id):
 
 
 async def has_active_order(user_id):
-    """Есть ли активная (незавершённая) заявка"""
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             "SELECT COUNT(*) FROM orders WHERE user_id = ? AND status IN ('new', 'pending_payment', 'paid', 'in_work')",
@@ -112,14 +112,12 @@ async def has_active_order(user_id):
 # ===== РЕФЕРАЛЬНАЯ ПРОГРАММА =====
 
 async def add_referral(referrer_id, referred_id):
-    """Добавить реферала"""
     async with aiosqlite.connect(DB_PATH) as db:
-        # Проверяем, не был ли уже рефералом
         cursor = await db.execute(
             "SELECT id FROM referrals WHERE referred_id = ?", (referred_id,)
         )
         if await cursor.fetchone():
-            return False  # уже есть реферер
+            return False
         await db.execute(
             "INSERT INTO referrals (referrer_id, referred_id, created_at) VALUES (?, ?, ?)",
             (referrer_id, referred_id, datetime.now().isoformat())
@@ -129,7 +127,6 @@ async def add_referral(referrer_id, referred_id):
 
 
 async def get_referral_stats(user_id):
-    """Статистика реферала"""
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             "SELECT COUNT(*) as count, COALESCE(SUM(bonus_rub), 0) as total FROM referrals WHERE referrer_id = ?",
@@ -140,7 +137,6 @@ async def get_referral_stats(user_id):
 
 
 async def get_referrer_id(user_id):
-    """Узнать кто пригласил пользователя"""
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             "SELECT referrer_id FROM referrals WHERE referred_id = ?", (user_id,)
@@ -150,7 +146,6 @@ async def get_referrer_id(user_id):
 
 
 async def add_referral_bonus(referrer_id, amount):
-    """Начислить бонус рефереру"""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "UPDATE referrals SET bonus_rub = bonus_rub + ? WHERE referrer_id = ?",
@@ -162,7 +157,6 @@ async def add_referral_bonus(referrer_id, amount):
 # ===== ЭКСПОРТ =====
 
 async def export_orders_csv():
-    """Экспорт всех заявок в CSV"""
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM orders ORDER BY id DESC")
@@ -171,3 +165,16 @@ async def export_orders_csv():
     for r in rows:
         lines.append(f"{r['id']},{r['user_id']},{r['username']},{r['amount_yuan']},{r['currency']},{r['rate']},{r['total']},\"{r['requisites']}\",\"{r['contact']}\",{r['status']},{r['created_at']}")
     return "\n".join(lines)
+
+
+# ===== ПРОВЕРКА БД =====
+
+async def check_db():
+    """Проверить количество записей в БД"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT COUNT(*) FROM orders")
+        total = (await cursor.fetchone())[0]
+        cursor = await db.execute("SELECT COUNT(*) FROM orders WHERE status = 'done'")
+        done = (await cursor.fetchone())[0]
+        print(f"📊 В базе данных: {total} заявок, {done} выполнено")
+        return total, done
