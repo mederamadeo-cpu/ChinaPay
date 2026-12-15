@@ -107,6 +107,20 @@ def get_back_keyboard():
     ])
 
 
+def get_order_actions(order_id, user_id):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="⏳ В работу", callback_data=f"work_{order_id}"),
+            InlineKeyboardButton(text="✅ Выполнена", callback_data=f"done_{order_id}"),
+        ],
+        [
+            InlineKeyboardButton(text="❌ Отменена", callback_data=f"cancel_{order_id}"),
+            InlineKeyboardButton(text="📋 Все заявки", callback_data="admin_orders_btn"),
+        ],
+        [InlineKeyboardButton(text="💬 Написать клиенту", url=f"tg://user?id={user_id}")],
+    ])
+
+
 def find_rate(amount, currency):
     rates = RATES.get(currency)
     if not rates:
@@ -140,7 +154,7 @@ async def cmd_start(message: Message, state: FSMContext):
     logger.info(f"Пользователь {message.from_user.id} запустил /start")
 
 
-# ===== ОБРАБОТЧИКИ КНОПОК МЕНЮ =====
+# ===== КНОПКИ МЕНЮ =====
 
 @router.callback_query(F.data == "menu_start")
 async def menu_start(callback: CallbackQuery, state: FSMContext):
@@ -168,7 +182,7 @@ async def menu_calc(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "menu_order")
 async def menu_order(callback: CallbackQuery, state: FSMContext):
     await state.set_state(OrderState.waiting_amount)
-    text = f"📝 <b>СОЗДАНИЕ ЗАЯВКИ</b>\n\nВведите сумму в юанях, которую нужно получить:\nМинимум: {MIN_AMOUNT} ¥"
+    text = f"📝 <b>СОЗДАНИЕ ЗАЯВКИ</b>\n\nВведите сумму в юанях:\nМинимум: {MIN_AMOUNT} ¥"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
@@ -181,12 +195,12 @@ async def menu_my_orders(callback: CallbackQuery):
     from db import get_user_orders
     orders = await get_user_orders(callback.from_user.id)
     if not orders:
-        text = "📋 <b>МОИ ЗАЯВКИ</b>\n\nУ вас пока нет заявок.\nСоздайте через меню 'Создать заявку'."
+        text = "📋 <b>МОИ ЗАЯВКИ</b>\n\nУ вас пока нет заявок."
     else:
         text = "📋 <b>МОИ ЗАЯВКИ</b>\n\n"
         for o in orders:
-            status_ru = {"new": "🆕 Новая", "in_work": "⏳ В работе", "done": "✅ Выполнена", "cancelled": "❌ Отменена"}.get(o['status'], o['status'])
-            text += f"#{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽ | {status_ru}\n"
+            s = {"new": "🆕", "in_work": "⏳", "done": "✅", "cancelled": "❌"}.get(o['status'], "")
+            text += f"{s} #{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽\n"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
@@ -199,12 +213,8 @@ async def menu_back(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     text = (
         "🇨🇳 <b>CHINAPAY — ПЕРЕВОДЫ В КИТАЙ</b>\n\n"
-        "⚡ <b>5 МИНУТ</b> — средний перевод\n"
-        "🛡️ <b>ГАРАНТ</b> — эскроу-защита\n"
-        "💹 <b>ВЫГОДНЫЙ КУРС</b> — от 12.7 ₽/¥\n\n"
-        "━━━━━━━━━━━━━━━━━━━━\n\n"
-        "👋 Добро пожаловать!\n\n"
-        "Выберите действие в меню ниже 👇"
+        "⚡ <b>5 МИНУТ</b> | 🛡️ <b>ГАРАНТ</b> | 💹 <b>КУРС от 12.7</b>\n\n"
+        "Выберите действие 👇"
     )
     keyboard = get_admin_menu() if is_admin(callback.from_user.id) else get_client_menu()
     try:
@@ -219,7 +229,7 @@ async def menu_back(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "admin_panel")
 async def admin_panel(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("🔒 Доступ запрещён.", show_alert=True)
+        await callback.answer("🔒", show_alert=True)
         return
     text = "🛠️ <b>АДМИН-ПАНЕЛЬ</b>\n\nВыберите действие:"
     try:
@@ -232,7 +242,7 @@ async def admin_panel(callback: CallbackQuery):
 @router.callback_query(F.data == "admin_orders_btn")
 async def admin_orders_btn(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("🔒 Доступ запрещён.", show_alert=True)
+        await callback.answer("🔒", show_alert=True)
         return
     from db import get_all_orders
     orders = await get_all_orders()
@@ -241,8 +251,8 @@ async def admin_orders_btn(callback: CallbackQuery):
     else:
         text = "📋 <b>Все заявки:</b>\n\n"
         for o in orders:
-            status_ru = {"new": "🆕 Новая", "in_work": "⏳ В работе", "done": "✅ Выполнена", "cancelled": "❌ Отменена"}.get(o['status'], o['status'])
-            text += f"#{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽ | {status_ru}\n"
+            s = {"new": "🆕", "in_work": "⏳", "done": "✅", "cancelled": "❌"}.get(o['status'], "")
+            text += f"{s} #{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽\n"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
@@ -253,12 +263,12 @@ async def admin_orders_btn(callback: CallbackQuery):
 @router.callback_query(F.data == "admin_stats_btn")
 async def admin_stats_btn(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("🔒 Доступ запрещён.", show_alert=True)
+        await callback.answer("🔒", show_alert=True)
         return
     from db import get_all_orders
     orders = await get_all_orders()
     if not orders:
-        text = "📊 <b>Статистика</b>\n\nЗаявок пока нет."
+        text = "📊 Заявок пока нет."
     else:
         total_sum = sum(o['amount_yuan'] for o in orders)
         total_rub = sum(o['total'] for o in orders)
@@ -266,12 +276,10 @@ async def admin_stats_btn(callback: CallbackQuery):
         done_count = sum(1 for o in orders if o['status'] == 'done')
         text = (
             "📊 <b>СТАТИСТИКА</b>\n\n"
-            f"📋 Всего заявок: <b>{len(orders)}</b>\n"
+            f"📋 Всего: <b>{len(orders)}</b>\n"
             f"🆕 Новых: <b>{new_count}</b>\n"
             f"✅ Выполнено: <b>{done_count}</b>\n\n"
-            f"💰 <b>Общий оборот:</b>\n"
-            f"{total_sum:,.0f} ¥\n"
-            f"{total_rub:,.0f} ₽"
+            f"💰 Оборот:\n{total_sum:,.0f} ¥\n{total_rub:,.0f} ₽"
         )
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
@@ -283,10 +291,10 @@ async def admin_stats_btn(callback: CallbackQuery):
 @router.callback_query(F.data == "admin_set_rate_btn")
 async def admin_set_rate_btn(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
-        await callback.answer("🔒 Доступ запрещён.", show_alert=True)
+        await callback.answer("🔒", show_alert=True)
         return
     await state.set_state(AdminState.waiting_new_rate)
-    text = "⚙️ <b>Обновление курса RUB</b>\n\nВведите новые курсы в формате:\n<code>500:12.9, 5000:12.8, 10000:12.7</code>\n\n(через запятую, порог:курс)"
+    text = "⚙️ <b>Обновить курс</b>\n\nФормат:\n<code>500:12.9, 5000:12.8, 10000:12.7</code>"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
@@ -297,15 +305,14 @@ async def admin_set_rate_btn(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "admin_status_btn")
 async def admin_status_btn(callback: CallbackQuery):
     if not is_admin(callback.from_user.id):
-        await callback.answer("🔒 Доступ запрещён.", show_alert=True)
+        await callback.answer("🔒", show_alert=True)
         return
-    text = "📊 <b>Текущие курсы</b>\n\n🇷🇺 <b>Рубли → Юани:</b>\n"
-    for threshold, rate in sorted(RATES["RUB"].items()):
-        text += f"  от {threshold:,}¥ — <code>{rate}</code> ₽/¥\n"
-    text += "\n💵 <b>USDT → Юани:</b>\n"
-    for threshold, rate in sorted(RATES["USDT"].items()):
-        text += f"  от {threshold:,}¥ — <code>{rate}</code> ¥/USDT\n"
-    text += "\n<i>Обновлено: " + datetime.now().strftime("%d.%m.%Y %H:%M") + "</i>"
+    text = "📊 <b>Курсы</b>\n\n🇷🇺 RUB→¥:\n"
+    for t, r in sorted(RATES["RUB"].items()):
+        text += f"  от {t:,}¥ — {r} ₽\n"
+    text += "\n💵 USDT→¥:\n"
+    for t, r in sorted(RATES["USDT"].items()):
+        text += f"  от {t:,}¥ — {r} ¥\n"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
@@ -318,18 +325,14 @@ async def admin_status_btn(callback: CallbackQuery):
 @router.message(Command("calc"))
 async def cmd_calc(message: Message, state: FSMContext):
     await state.set_state(CalcState.choosing_currency)
-    await message.answer(
-        "💱 <b>КАЛЬКУЛЯТОР КУРСА</b>\n\nВыберите направление обмена:",
-        reply_markup=get_currency_keyboard(),
-        parse_mode="HTML",
-    )
+    await message.answer("💱 <b>КАЛЬКУЛЯТОР</b>\n\nНаправление:", reply_markup=get_currency_keyboard(), parse_mode="HTML")
 
 
 @router.callback_query(CalcState.choosing_currency, F.data == "calc_rub")
 async def on_rub_selected(callback: CallbackQuery, state: FSMContext):
     await state.update_data(currency="RUB")
     await state.set_state(CalcState.entering_amount)
-    text = f"🇷🇺 <b>Рубли → Юани</b>\n\nВведите сумму в юанях, которую хотите получить.\nМинимум: {MIN_AMOUNT} ¥\n\nПример: 1500"
+    text = f"🇷🇺 <b>Рубли → Юани</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥\n\nПример: 1500"
     try:
         await callback.message.edit_text(text, reply_markup=get_back_keyboard(), parse_mode="HTML")
     except:
@@ -341,7 +344,7 @@ async def on_rub_selected(callback: CallbackQuery, state: FSMContext):
 async def on_usdt_selected(callback: CallbackQuery, state: FSMContext):
     await state.update_data(currency="USDT")
     await state.set_state(CalcState.entering_amount)
-    text = f"💵 <b>USDT → Юани</b>\n\nВведите сумму в юанях, которую хотите получить.\nМинимум: {MIN_AMOUNT} ¥\n\nПример: 1500"
+    text = f"💵 <b>USDT → Юани</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥\n\nПример: 1500"
     try:
         await callback.message.edit_text(text, reply_markup=get_back_keyboard(), parse_mode="HTML")
     except:
@@ -355,38 +358,38 @@ async def process_amount(message: Message, state: FSMContext):
     try:
         amount_yuan = float(text)
     except ValueError:
-        await message.answer("❌ Это не число. Введите сумму цифрами, например: 1500", reply_markup=get_back_keyboard())
+        await message.answer("❌ Введите число, например: 1500", reply_markup=get_back_keyboard())
         return
     if amount_yuan < MIN_AMOUNT:
-        await message.answer(f"⚠️ Минимальная сумма - {MIN_AMOUNT} ¥. Введите больше.", reply_markup=get_back_keyboard())
+        await message.answer(f"⚠️ Минимум {MIN_AMOUNT} ¥", reply_markup=get_back_keyboard())
         return
     data = await state.get_data()
     currency = data.get("currency")
     rate = find_rate(amount_yuan, currency)
     if rate is None:
-        await message.answer("❌ Не удалось подобрать курс. Попробуйте другую сумму.", reply_markup=get_back_keyboard())
+        await message.answer("❌ Не удалось подобрать курс", reply_markup=get_back_keyboard())
         return
     if currency == "RUB":
         total = amount_yuan * rate
         result = (
             "✅ <b>РАСЧЁТ ГОТОВ</b>\n\n"
-            f"💰 Вы получите: <b>{amount_yuan:,.2f} ¥</b>\n"
+            f"💰 Получите: <b>{amount_yuan:,.2f} ¥</b>\n"
             f"💳 К оплате: <b>{total:,.2f} ₽</b>\n"
             f"💱 Курс: <code>{rate} ₽/¥</code>\n\n"
-            f"⏱️ Время перевода: <i>5-15 минут</i>"
+            f"⏱️ Время: <i>5-15 минут</i>"
         )
     else:
         total = amount_yuan / rate
         result = (
             "✅ <b>РАСЧЁТ ГОТОВ</b>\n\n"
-            f"💰 Вы получите: <b>{amount_yuan:,.2f} ¥</b>\n"
+            f"💰 Получите: <b>{amount_yuan:,.2f} ¥</b>\n"
             f"💳 К оплате: <b>{total:,.2f} USDT</b>\n"
             f"💱 Курс: <code>{rate} ¥/USDT</code>\n\n"
-            f"⏱️ Время перевода: <i>5-15 минут</i>"
+            f"⏱️ Время: <i>5-15 минут</i>"
         )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📝 Оформить заявку", callback_data="menu_order")],
-        [InlineKeyboardButton(text="◀️ В главное меню", callback_data="menu_back")],
+        [InlineKeyboardButton(text="◀️ В меню", callback_data="menu_back")],
     ])
     await state.clear()
     img = get_image("calc.png")
@@ -401,10 +404,7 @@ async def process_amount(message: Message, state: FSMContext):
 @router.message(Command("order"))
 async def cmd_order(message: Message, state: FSMContext):
     await state.set_state(OrderState.waiting_amount)
-    await message.answer(
-        f"📝 <b>СОЗДАНИЕ ЗАЯВКИ</b>\n\nВведите сумму в юанях, которую нужно получить:\nМинимум: {MIN_AMOUNT} ¥",
-        parse_mode="HTML",
-    )
+    await message.answer(f"📝 <b>ЗАЯВКА</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥", parse_mode="HTML")
 
 
 @router.message(OrderState.waiting_amount)
@@ -415,18 +415,18 @@ async def order_amount(message: Message, state: FSMContext):
         await message.answer("❌ Введите число. Например: 1500")
         return
     if amount < MIN_AMOUNT:
-        await message.answer(f"⚠️ Минимум {MIN_AMOUNT} ¥.")
+        await message.answer(f"⚠️ Минимум {MIN_AMOUNT} ¥")
         return
     await state.update_data(amount_yuan=amount)
     await state.set_state(OrderState.waiting_requisites)
-    await message.answer("✅ Сумма принята.\n\nОтправьте реквизиты получателя в Китае:\n- Номер AliPay или WeChat\n- Имя получателя")
+    await message.answer("✅ Сумма принята.\n\nРеквизиты получателя:\n- Номер AliPay или WeChat\n- Имя получателя")
 
 
 @router.message(OrderState.waiting_requisites)
 async def order_requisites(message: Message, state: FSMContext):
     await state.update_data(requisites=message.text)
     await state.set_state(OrderState.waiting_contact)
-    await message.answer("✅ Принято.\n\nОставьте ваш контакт для связи (@username или телефон):")
+    await message.answer("✅ Принято.\n\nВаш контакт (@username или телефон):")
 
 
 @router.message(OrderState.waiting_contact)
@@ -454,7 +454,7 @@ async def order_contact(message: Message, state: FSMContext):
         f"💰 Сумма: <b>{amount:,.2f} ¥</b>\n"
         f"💳 К оплате: <b>{total:,.2f} ₽</b>\n"
         f"💱 Курс: <code>{rate} ₽/¥</code>\n\n"
-        f"⏱️ Менеджер свяжется с вами в течение 30 минут."
+        f"⏱️ Менеджер свяжется в течение 30 минут."
     )
     img = get_image("order.png")
     if img:
@@ -462,18 +462,7 @@ async def order_contact(message: Message, state: FSMContext):
     else:
         await message.answer(result_text, reply_markup=get_client_menu(), parse_mode="HTML")
 
-    admin_keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="⏳ В работу", callback_data=f"work_{order_id}"),
-            InlineKeyboardButton(text="✅ Выполнена", callback_data=f"done_{order_id}"),
-        ],
-        [
-            InlineKeyboardButton(text="❌ Отменена", callback_data=f"cancel_{order_id}"),
-            InlineKeyboardButton(text="📋 Все заявки", callback_data="admin_orders_btn"),
-        ],
-        [InlineKeyboardButton(text="💬 Написать клиенту", url=f"tg://user?id={message.from_user.id}")],
-    ])
-
+    admin_keyboard = get_order_actions(order_id, message.from_user.id)
     admin_text = (
         f"🆕 <b>Новая заявка #{order_id}!</b>\n\n"
         f"👤 <b>От:</b> @{message.from_user.username or 'без username'}\n"
@@ -489,7 +478,7 @@ async def order_contact(message: Message, state: FSMContext):
         await bot.send_photo(ADMIN_ID, photo=admin_img, caption=admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
     else:
         await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
-    logger.info(f"Создана заявка #{order_id} от @{message.from_user.username}")
+    logger.info(f"Создана заявка #{order_id}")
 
 
 @router.message(Command("my_orders"))
@@ -497,38 +486,112 @@ async def cmd_my_orders(message: Message):
     from db import get_user_orders
     orders = await get_user_orders(message.from_user.id)
     if not orders:
-        await message.answer("📋 У вас пока нет заявок.\nСоздайте через /order", parse_mode="HTML")
+        await message.answer("📋 Нет заявок", parse_mode="HTML")
         return
     text = "📋 <b>Ваши заявки:</b>\n\n"
     for o in orders:
-        status_ru = {"new": "🆕 Новая", "in_work": "⏳ В работе", "done": "✅ Выполнена", "cancelled": "❌ Отменена"}.get(o['status'], o['status'])
-        text += f"#{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽ | {status_ru}\n"
+        s = {"new": "🆕", "in_work": "⏳", "done": "✅", "cancelled": "❌"}.get(o['status'], "")
+        text += f"{s} #{o['id']} | {o['amount_yuan']:,.0f} ¥ | {o['total']:,.0f} ₽\n"
     await message.answer(text, parse_mode="HTML")
 
 
 @router.message(Command("admin_orders"))
 async def cmd_admin_orders(message: Message):
     if not is_admin(message.from_user.id):
-        await message.answer("🔒 Доступ запрещён.")
+        await message.answer("🔒")
         return
     from db import get_all_orders
     orders = await get_all_orders()
     if not orders:
-        await message.answer("📋 Заявок пока нет.")
+        await message.answer("📋 Нет заявок")
         return
     for o in orders:
-        status_ru = {"new": "🆕 Новая", "in_work": "⏳ В работе", "done": "✅ Выполнена", "cancelled": "❌ Отменена"}.get(o['status'], o['status'])
+        s = {"new": "🆕", "in_work": "⏳", "done": "✅", "cancelled": "❌"}.get(o['status'], "")
         text = (
-            f"📋 <b>Заявка #{o['id']}</b>\n"
-            f"👤 От: @{o['username']}\n"
-            f"💰 Сумма: {o['amount_yuan']:,.0f} ¥\n"
-            f"💳 К оплате: {o['total']:,.0f} ₽\n"
-            f"💱 Курс: {o['rate']}\n"
-            f"📋 Реквизиты: {o['requisites']}\n"
-            f"📞 Контакт: {o['contact']}\n"
-            f"📊 Статус: {status_ru}"
+            f"📋 <b>#{o['id']}</b>\n"
+            f"👤 @{o['username']}\n"
+            f"💰 {o['amount_yuan']:,.0f} ¥\n"
+            f"💳 {o['total']:,.0f} ₽\n"
+            f"📊 {s}"
         )
         await message.answer(text, parse_mode="HTML")
+
+
+# ===== КНОПКИ АДМИНА (В РАБОТУ / ВЫПОЛНЕНА / ОТМЕНЕНА) =====
+
+@router.callback_query(F.data.startswith("work_"))
+async def cb_work(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔒", show_alert=True)
+        return
+    from db import update_order_status, get_order
+    order_id = int(callback.data.split("_")[1])
+    await update_order_status(order_id, "in_work")
+    order = await get_order(order_id)
+    kb = get_order_actions(order_id, order['user_id'])
+    try:
+        if callback.message.caption:
+            await callback.message.edit_caption(caption=callback.message.caption + "\n\n⏳ Статус: В работе", reply_markup=kb, parse_mode="HTML")
+        else:
+            await callback.message.edit_text(callback.message.text + "\n\n⏳ Статус: В работе", reply_markup=kb, parse_mode="HTML")
+    except:
+        pass
+    try:
+        await bot.send_message(order['user_id'], f"⏳ Заявка #{order_id} в работе!")
+    except:
+        pass
+    await callback.answer("✅ Обновлено")
+    logger.info(f"Заявка #{order_id} → В работе")
+
+
+@router.callback_query(F.data.startswith("done_"))
+async def cb_done(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔒", show_alert=True)
+        return
+    from db import update_order_status, get_order
+    order_id = int(callback.data.split("_")[1])
+    await update_order_status(order_id, "done")
+    order = await get_order(order_id)
+    kb = get_order_actions(order_id, order['user_id'])
+    try:
+        if callback.message.caption:
+            await callback.message.edit_caption(caption=callback.message.caption + "\n\n✅ Статус: Выполнена", reply_markup=kb, parse_mode="HTML")
+        else:
+            await callback.message.edit_text(callback.message.text + "\n\n✅ Статус: Выполнена", reply_markup=kb, parse_mode="HTML")
+    except:
+        pass
+    try:
+        await bot.send_message(order['user_id'], f"✅ Заявка #{order_id} выполнена! Спасибо.")
+    except:
+        pass
+    await callback.answer("✅ Обновлено")
+    logger.info(f"Заявка #{order_id} → Выполнена")
+
+
+@router.callback_query(F.data.startswith("cancel_"))
+async def cb_cancel(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("🔒", show_alert=True)
+        return
+    from db import update_order_status, get_order
+    order_id = int(callback.data.split("_")[1])
+    await update_order_status(order_id, "cancelled")
+    order = await get_order(order_id)
+    kb = get_order_actions(order_id, order['user_id'])
+    try:
+        if callback.message.caption:
+            await callback.message.edit_caption(caption=callback.message.caption + "\n\n❌ Статус: Отменена", reply_markup=kb, parse_mode="HTML")
+        else:
+            await callback.message.edit_text(callback.message.text + "\n\n❌ Статус: Отменена", reply_markup=kb, parse_mode="HTML")
+    except:
+        pass
+    try:
+        await bot.send_message(order['user_id'], f"❌ Заявка #{order_id} отменена.")
+    except:
+        pass
+    await callback.answer("✅ Обновлено")
+    logger.info(f"Заявка #{order_id} → Отменена")
 
 
 # ===== АДМИН-КОМАНДЫ =====
@@ -536,10 +599,10 @@ async def cmd_admin_orders(message: Message):
 @router.message(Command("set_rate"))
 async def cmd_set_rate(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
-        await message.answer("🔒 Доступ запрещён.")
+        await message.answer("🔒")
         return
     await state.set_state(AdminState.waiting_new_rate)
-    await message.answer("⚙️ <b>Обновление курса RUB</b>\n\nВведите новые курсы:\n<code>500:12.9, 5000:12.8, 10000:12.7</code>", parse_mode="HTML")
+    await message.answer("⚙️ <b>Курс RUB</b>\n\nФормат:\n<code>500:12.9, 5000:12.8, 10000:12.7</code>", parse_mode="HTML")
 
 
 @router.message(AdminState.waiting_new_rate)
@@ -548,11 +611,11 @@ async def process_new_rate(message: Message, state: FSMContext):
         pairs = message.text.strip().split(",")
         new_rates = {}
         for pair in pairs:
-            threshold, rate = pair.strip().split(":")
-            new_rates[int(threshold)] = float(rate)
+            t, r = pair.strip().split(":")
+            new_rates[int(t)] = float(r)
         RATES["RUB"] = new_rates
         await state.clear()
-        await message.answer(f"✅ Курс RUB обновлён:\n{new_rates}")
+        await message.answer(f"✅ Курс обновлён:\n{new_rates}")
     except Exception as e:
         await message.answer(f"❌ Ошибка: {e}")
 
@@ -560,20 +623,20 @@ async def process_new_rate(message: Message, state: FSMContext):
 @router.message(Command("status"))
 async def cmd_status(message: Message):
     if not is_admin(message.from_user.id):
-        await message.answer("🔒 Доступ запрещён.")
+        await message.answer("🔒")
         return
-    await message.answer("📊 <b>RUB:</b> " + str(RATES["RUB"]) + "\n\n💵 <b>USDT:</b> " + str(RATES["USDT"]), parse_mode="HTML")
+    await message.answer(f"📊 RUB: {RATES['RUB']}\n\n💵 USDT: {RATES['USDT']}")
 
 
 @router.message(Command("stats"))
 async def cmd_stats(message: Message):
     if not is_admin(message.from_user.id):
-        await message.answer("🔒 Доступ запрещён.")
+        await message.answer("🔒")
         return
     from db import get_all_orders
     orders = await get_all_orders()
     if not orders:
-        await message.answer("📊 Заявок пока нет.")
+        await message.answer("📊 Нет заявок")
         return
     total_sum = sum(o['amount_yuan'] for o in orders)
     total_rub = sum(o['total'] for o in orders)
@@ -594,17 +657,16 @@ async def cmd_help(message: Message, state: FSMContext):
     await state.clear()
     text = (
         "❓ <b>ПОМОЩЬ</b>\n\n"
-        "🇨🇳 <b>ChinaPay</b> — быстрые переводы в Китай\n\n"
+        "🇨🇳 <b>ChinaPay</b> — переводы в Китай\n\n"
         "📋 <b>Команды:</b>\n"
-        "/calc — рассчитать курс\n"
-        "/order — создать заявку\n"
+        "/calc — курс\n"
+        "/order — заявка\n"
         "/my_orders — мои заявки\n"
-        "/help — эта справка\n\n"
-        "💰 <b>Минимум:</b> 500 юаней\n"
-        "⏱️ <b>Время:</b> 5-15 минут\n"
-        "🔒 <b>Гарантия:</b> эскроу-защита\n\n"
-        "📞 <b>Нужна помощь?</b> Напишите лично:\n"
-        "👉 @AmadeoMeder"
+        "/help — справка\n\n"
+        "💰 Минимум: 500 ¥\n"
+        "⏱️ Время: 5-15 мин\n"
+        "🔒 Гарантия: эскроу\n\n"
+        "📞 Поддержка: @AmadeoMeder"
     )
     await message.answer(text, reply_markup=get_client_menu(), parse_mode="HTML")
 
@@ -613,16 +675,16 @@ async def post_rates_to_channel():
     if not CHANNEL_ID:
         return
     now = datetime.now().strftime("%d.%m.%Y %H:%M")
-    text = f"📊 <b>Курсы ChinaPay на {now}</b>\n\n🇷🇺 <b>Рубли → Юани:</b>\n"
-    for threshold, rate in sorted(RATES["RUB"].items()):
-        text += f"  от {threshold:,}¥ — {rate} ₽/¥\n"
-    text += "\n💵 <b>USDT → Юани:</b>\n"
-    for threshold, rate in sorted(RATES["USDT"].items()):
-        text += f"  от {threshold:,}¥ — {rate} ¥/USDT\n"
+    text = f"📊 <b>Курсы на {now}</b>\n\n🇷🇺 RUB→¥:\n"
+    for t, r in sorted(RATES["RUB"].items()):
+        text += f"  от {t:,}¥ — {r} ₽\n"
+    text += "\n💵 USDT→¥:\n"
+    for t, r in sorted(RATES["USDT"].items()):
+        text += f"  от {t:,}¥ — {r} ¥\n"
     try:
         await bot.send_message(CHANNEL_ID, text, parse_mode="HTML")
     except Exception as e:
-        logger.error(f"Ошибка публикации: {e}")
+        logger.error(f"Ошибка: {e}")
 
 
 async def scheduled_post():
