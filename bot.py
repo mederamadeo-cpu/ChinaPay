@@ -499,7 +499,7 @@ async def admin_ref_btn(callback: CallbackQuery):
         return
     from db import get_all_orders
     orders = await get_all_orders()
-    ref_orders = [o for o in orders if o.get('referrer_id')]
+        ref_orders = [o for o in orders if 'referrer_id' in o.keys() and o['referrer_id']]
     total_bonuses = sum(1 for o in ref_orders if o['status'] == 'done') * REFERRAL_BONUS
     text = (
         "🎁 <b>РЕФЕРАЛЬНАЯ СТАТИСТИКА</b>\n\n"
