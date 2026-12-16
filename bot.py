@@ -1,10 +1,9 @@
 import asyncio
 import logging
-import io
 from datetime import datetime
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message, CallbackQuery, FSInputFile
+from aiogram.types import Message, CallbackQuery, FSInputFile, BufferedInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -34,7 +33,7 @@ RATES = {
 
 MIN_AMOUNT = 500
 NEW_CLIENT_DISCOUNT = 0.05
-MAX_ORDERS_PER_HOUR = 3
+MAX_ORDERS_PER_HOUR = 15
 
 bot = Bot(token=BOT_TOKEN)
 storage = MemoryStorage()
@@ -182,7 +181,6 @@ def find_rate(amount, currency):
 
 
 async def get_completed_orders_count():
-    """Счётчик выполненных сделок — читает напрямую из БД"""
     from db import check_db
     total, done = await check_db()
     print(f"📊 Счётчик: {done} выполненных из {total} всего")
@@ -278,13 +276,10 @@ async def menu_calc(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "menu_order")
 async def menu_order(callback: CallbackQuery, state: FSMContext):
-    from db import get_orders_last_hour, has_active_order
+    from db import get_orders_last_hour
     orders_count = await get_orders_last_hour(callback.from_user.id)
     if orders_count >= MAX_ORDERS_PER_HOUR:
         await callback.answer(f"Лимит: {MAX_ORDERS_PER_HOUR} заявок в час", show_alert=True)
-        return
-    if await has_active_order(callback.from_user.id):
-        await callback.answer("У вас уже есть активная заявка. Дождитесь её завершения.", show_alert=True)
         return
     await state.set_state(OrderState.waiting_amount)
     text = f"📝 <b>СОЗДАНИЕ ЗАЯВКИ</b>\n\nВведите сумму в юанях:\nМинимум: {MIN_AMOUNT} ¥"
@@ -474,15 +469,13 @@ async def admin_export_btn(callback: CallbackQuery):
         return
     from db import export_orders_csv, check_db
     total, done = await check_db()
-    print(f"📥 Экспорт: {total} заявок в базе")
     if total == 0:
         await callback.answer("Нет заявок для экспорта", show_alert=True)
         return
     csv_data = await export_orders_csv()
     csv_bytes = csv_data.encode("utf-8")
-    file = io.BytesIO(csv_bytes)
-    file.name = f"chinapay_orders_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
-    file.seek(0)
+    filename = f"chinapay_orders_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+    file = BufferedInputFile(csv_bytes, filename=filename)
     await callback.message.answer_document(
         document=file,
         caption=f"📥 <b>Экспорт заявок</b>\n\nВсего: {total} | Выполнено: {done}",
@@ -599,13 +592,10 @@ async def process_amount(message: Message, state: FSMContext):
 
 @router.message(Command("order"))
 async def cmd_order(message: Message, state: FSMContext):
-    from db import get_orders_last_hour, has_active_order
+    from db import get_orders_last_hour
     orders_count = await get_orders_last_hour(message.from_user.id)
     if orders_count >= MAX_ORDERS_PER_HOUR:
         await message.answer(f"⚠️ Лимит: {MAX_ORDERS_PER_HOUR} заявок в час. Попробуйте позже.", parse_mode="HTML")
-        return
-    if await has_active_order(message.from_user.id):
-        await message.answer("⚠️ У вас уже есть активная заявка. Дождитесь её завершения.", parse_mode="HTML")
         return
     await state.set_state(OrderState.waiting_amount)
     await message.answer(f"📝 <b>ЗАЯВКА</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥", parse_mode="HTML")
@@ -825,9 +815,8 @@ async def cmd_export(message: Message):
         return
     csv_data = await export_orders_csv()
     csv_bytes = csv_data.encode("utf-8")
-    file = io.BytesIO(csv_bytes)
-    file.name = f"chinapay_orders_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
-    file.seek(0)
+    filename = f"chinapay_orders_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+    file = BufferedInputFile(csv_bytes, filename=filename)
     await message.answer_document(
         document=file,
         caption=f"📥 <b>Экспорт заявок</b>\n\nВсего: {total} | Выполнено: {done}",
