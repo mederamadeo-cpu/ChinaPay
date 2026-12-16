@@ -25,6 +25,11 @@ SBP_PHONE = os.getenv("SBP_PHONE", "")
 SBP_BANK = os.getenv("SBP_BANK", "")
 REVIEW_CHANNEL = os.getenv("REVIEW_CHANNEL", "@AmadeoMeder")
 REFERRAL_BONUS = 50
+BYBIT_USERNAME = os.getenv("BYBIT_USERNAME", "")
+BYBIT_P2P_LINK = os.getenv("BYBIT_P2P_LINK", "")
+LEGAL_STATUS = os.getenv("LEGAL_STATUS", "")
+LEGAL_INN = os.getenv("LEGAL_INN", "")
+OFFER_LINK = os.getenv("OFFER_LINK", "")
 
 RATES = {
     "RUB": {500: 12.9, 1000: 12.85, 3000: 12.8, 10000: 12.75, 30000: 12.7},
@@ -84,6 +89,7 @@ def get_client_menu():
         [InlineKeyboardButton(text="💱 Калькулятор курса", callback_data="menu_calc")],
         [InlineKeyboardButton(text="📝 Создать заявку", callback_data="menu_order")],
         [InlineKeyboardButton(text="🎁 Пригласить друга", callback_data="menu_ref")],
+        [InlineKeyboardButton(text="⭐ Отзывы", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
         [InlineKeyboardButton(text="❓ Помощь", url="https://t.me/AmadeoMeder")],
     ])
 
@@ -215,6 +221,15 @@ async def cmd_start_ref(message: Message, state: FSMContext):
         "🕐 <b>24/7</b> — работаем круглосуточно\n"
         "🎁 <b>Первый перевод — скидка 5 коп</b>\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "🛡️ <b>КАК МЫ РАБОТАЕМ ЧЕСТНО:</b>\n\n"
+        "1️⃣ Первые сделки — до 10 000¥ (ваша безопасность)\n"
+        "2️⃣ Видео-отзывы с экраном в канале\n"
+        "3️⃣ Публичный лог всех сделок\n"
+        "4️⃣ Я — реальный человек: @AmadeoMeder\n"
+        "5️⃣ Тестовый перевод от 500¥\n\n"
+        "⚠️ Мы НЕ берём комиссию за «гарант».\n"
+        "Наш заработок — разница курсов (прозрачно).\n\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
         "👋 Добро пожаловать!\n\n"
         "Выберите действие в меню ниже 👇"
     )
@@ -236,6 +251,15 @@ async def cmd_start(message: Message, state: FSMContext):
         "💹 <b>от 12.7 ₽/¥</b> — дешевле рынка\n"
         "🕐 <b>24/7</b> — работаем круглосуточно\n"
         "🎁 <b>Первый перевод — скидка 5 коп</b>\n\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "🛡️ <b>КАК МЫ РАБОТАЕМ ЧЕСТНО:</b>\n\n"
+        "1️⃣ Первые сделки — до 10 000¥ (ваша безопасность)\n"
+        "2️⃣ Видео-отзывы с экраном в канале\n"
+        "3️⃣ Публичный лог всех сделок\n"
+        "4️⃣ Я — реальный человек: @AmadeoMeder\n"
+        "5️⃣ Тестовый перевод от 500¥\n\n"
+        "⚠️ Мы НЕ берём комиссию за «гарант».\n"
+        "Наш заработок — разница курсов (прозрачно).\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
         "👋 Добро пожаловать!\n\n"
         "Выберите действие в меню ниже 👇"
@@ -348,6 +372,19 @@ async def cmd_ref(message: Message):
         f"🔗 Ссылка:\n<code>{ref_link}</code>"
     )
     await message.answer(text, parse_mode="HTML")
+
+
+@router.message(Command("reviews"))
+async def cmd_reviews(message: Message):
+    await message.answer(
+        f"⭐ <b>Отзывы клиентов</b>\n\n"
+        f"Читайте реальные отзывы в канале:\n"
+        f"👉 {REVIEW_CHANNEL}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="⭐ Открыть отзывы", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
+        ]),
+        parse_mode="HTML"
+    )
 
 
 @router.callback_query(F.data == "menu_back")
@@ -670,6 +707,18 @@ async def order_contact(message: Message, state: FSMContext):
     past_orders = await get_user_orders(message.from_user.id)
     is_new = (len(past_orders) == 0)
 
+    # Лимит для новых клиентов
+    if is_new and amount > 10000:
+        await message.answer(
+            f"⚠️ Для новых клиентов лимит первой сделки — <b>10 000¥</b>.\n\n"
+            f"Вы указали <b>{amount:,.0f}¥</b>.\n\n"
+            f"После 1-2 успешных сделок лимит будет снят.\n"
+            f"Это для вашей безопасности.",
+            reply_markup=get_client_menu(),
+            parse_mode="HTML"
+        )
+        return
+
     referrer_id = await get_referrer_id(message.from_user.id)
     referrer_bonus = 0
     if referrer_id:
@@ -705,6 +754,7 @@ async def order_contact(message: Message, state: FSMContext):
     await state.clear()
     completed_count = await get_completed_orders_count()
 
+    # Формирование блока оплаты (3 способа)
     pay_block = "━━━━━━━━━━━━━━━━━━━━\n🔐 <b>ОПЛАТА (выберите способ):</b>\n\n"
     if SBP_PHONE:
         pay_block += (
@@ -719,7 +769,21 @@ async def order_contact(message: Message, state: FSMContext):
             f"   📍 Адрес: <code>{WALLET_ADDRESS}</code>\n"
             f"   💵 Сумма: <b>{usdt_amount} USDT</b>\n\n"
         )
-    if not SBP_PHONE and not WALLET_ADDRESS:
+    if BYBIT_USERNAME:
+        pay_block += (
+            f"3️⃣ <b>Bybit P2P — эскроу платформы:</b>\n"
+            f"   🟡 Ваши USDT заморожены Bybit до получения юаней\n"
+            f"   📱 Ник продавца: <b>{BYBIT_USERNAME}</b>\n"
+        )
+        if BYBIT_P2P_LINK:
+            pay_block += f"   🔗 Ссылка: {BYBIT_P2P_LINK}\n"
+        else:
+            pay_block += f"   🔗 Ссылка: https://p2p.bybit.com\n"
+        pay_block += (
+            f"   💵 Сумма: <b>{usdt_amount} USDT</b>\n"
+            f"   ⚡ Комиссия: 0%\n\n"
+        )
+    if not SBP_PHONE and not WALLET_ADDRESS and not BYBIT_USERNAME:
         pay_block += "⚠️ Способы оплаты не настроены. Свяжитесь с @AmadeoMeder\n\n"
 
     result_text = (
@@ -732,6 +796,7 @@ async def order_contact(message: Message, state: FSMContext):
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🛡️ <b>ГАРАНТИИ:</b>\n"
         f"✅ Выполнено сделок: <b>{completed_count}</b>\n"
+        f"⭐ Отзывы: {REVIEW_CHANNEL}\n"
         f"💬 Поддержка: @AmadeoMeder\n\n"
         f"⏱️ Среднее время: 5-15 минут"
     )
@@ -920,6 +985,22 @@ async def cb_done(callback: CallbackQuery):
     print(f"🔧 Админ {callback.from_user.id} нажал 'Выполнена' для заявки #{order_id}")
     await update_order_status(order_id, "done")
 
+    # Публичный лог сделки в канал
+    total_done = await get_completed_orders_count()
+    log_text = (
+        f"✅ <b>Сделка #{order_id} завершена!</b>\n\n"
+        f"💰 Сумма: <b>{order['amount_yuan']:,.0f} ¥</b>\n"
+        f"💳 Оплачено: <b>{order['total']:,.0f} ₽</b>\n"
+        f"⏱️ Выполнено за ~10 минут\n"
+        f"📊 Всего выполнено сделок: <b>{total_done}</b>\n\n"
+        f"⭐ Клиент, оставьте видео-отзыв: {REVIEW_CHANNEL}"
+    )
+    try:
+        await bot.send_message(CHANNEL_ID, log_text, parse_mode="HTML")
+    except Exception as e:
+        logger.error(f"Не удалось опубликовать лог: {e}")
+
+    # Начисляем бонус рефереру
     referrer_id = order['referrer_id'] if 'referrer_id' in order.keys() else None
     if referrer_id:
         await add_referral_bonus(referrer_id, REFERRAL_BONUS)
@@ -956,10 +1037,29 @@ async def cb_done(callback: CallbackQuery):
         except:
             pass
 
+    # Уведомление клиента с просьбой видео-отзыва
+    review_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📹 Оставить видео-отзыв", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
+        [InlineKeyboardButton(text="⭐ Написать текстовый отзыв", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
+    ])
+    review_text = (
+        f"✅ <b>Заявка #{order_id} выполнена!</b>\n\n"
+        f"Спасибо за доверие! 🙏\n\n"
+        f"📹 <b>Пожалуйста, запишите короткий видео-отзыв:</b>\n"
+        f"1. Откройте экран получения юаней (AliPay/WeChat)\n"
+        f"2. Запишите видео 10-15 секунд\n"
+        f"3. Отправьте в канал: {REVIEW_CHANNEL}\n\n"
+        f"Ваш отзыв поможет другим клиентам решиться на перевод! 💪"
+    )
     try:
-        await bot.send_message(order['user_id'], f"✅ Заявка #{order_id} выполнена! Спасибо. ⭐ Оставьте отзыв: {REVIEW_CHANNEL}")
+        await bot.send_message(
+            order['user_id'],
+            review_text,
+            reply_markup=review_keyboard,
+            parse_mode="HTML"
+        )
     except Exception as e:
-        print(f"❌ Ошибка уведомления клиента: {e}")
+        logger.error(f"Ошибка уведомления о отзыве: {e}")
 
     await callback.answer("✅ Обновлено")
     logger.info(f"Заявка #{order_id} → Выполнена")
@@ -1053,12 +1153,21 @@ async def cmd_help(message: Message, state: FSMContext):
         "❓ <b>ПОМОЩЬ</b>\n\n"
         "🇨🇳 <b>ChinaPay</b> — переводы в Китай\n\n"
         "📋 <b>Команды:</b>\n"
-        "/calc — курс\n/order — заявка\n/my_orders — мои заявки\n/ref — пригласить друга\n/help — справка\n\n"
+        "/calc — курс\n/order — заявка\n/my_orders — мои заявки\n/ref — пригласить друга\n/reviews — отзывы\n/help — справка\n\n"
         "💰 Минимум: 500 ¥\n⏱️ Время: 5-15 мин\n🕐 Работаем: <b>24/7</b>\n"
-        "💳 Оплата: <b>СБП</b> или <b>USDT</b>\n🎁 Первым — скидка 5 коп\n\n"
+        "💳 Оплата: <b>СБП</b> / <b>USDT</b> / <b>Bybit P2P</b>\n🎁 Первым — скидка 5 коп\n\n"
         "🛡️ <b>Гарант:</b> деньги заморожены до подтверждения получения юаней\n\n"
+        f"⭐ Отзывы: {REVIEW_CHANNEL}\n"
         f"📞 Поддержка: @AmadeoMeder"
     )
+    # Юридический блок
+    if LEGAL_STATUS:
+        text += f"\n\n⚖️ <b>Юридическая информация:</b>\n"
+        text += f"   {LEGAL_STATUS}\n"
+        if LEGAL_INN:
+            text += f"   ИНН: <code>{LEGAL_INN}</code>\n"
+        if OFFER_LINK:
+            text += f"   📄 Договор оферты: {OFFER_LINK}\n"
     await message.answer(text, reply_markup=get_client_menu(), parse_mode="HTML")
 
 
