@@ -918,7 +918,7 @@ async def cmd_admin_orders(message: Message):
         await message.answer(text, parse_mode="HTML")
 
 
- @router.message(Command("export"))
+@router.message(Command("export"))
 async def cmd_export(message: Message):
     if not is_admin(message.from_user.id):
         await message.answer("🔒")
@@ -932,13 +932,13 @@ async def cmd_export(message: Message):
     file = BufferedInputFile(csv_data.encode("utf-8"), filename=f"chinapay_{datetime.now().strftime('%Y%m%d_%H%M')}.csv")
     await message.answer_document(document=file, caption=f"📥 <b>Экспорт</b>\nВсего: {total} | Выполнено: {done}", parse_mode="HTML")
 
+
 @router.message(Command("find"))
 async def cmd_find(message: Message):
     if not is_admin(message.from_user.id):
         await message.answer("🔒 Доступ запрещён.")
         return
     
-    # Получаем поисковый запрос (всё после /find)
     query = message.text.replace("/find", "").strip()
     
     if not query:
@@ -974,6 +974,7 @@ async def cmd_find(message: Message):
         )
     
     await message.answer(text, parse_mode="HTML")
+
 
 # ===== КНОПКИ ОПЛАТЫ =====
 
