@@ -221,13 +221,51 @@ async def search_orders(query):
     query = query.strip().lower()
     
     # Поиск по ID заявки (#123 или просто 123)
-    if query.startswith('#') or query.isdigit():
+    if query.startswith('#'):
         order_id = query.lstrip('#')
         try:
             order = await get_order(int(order_id))
             return [order] if order else []
         except:
             return []
+    
+    # Если запрос — число, ищем и по ID, и по сумме
+    if query.isdigit():
+        num = int(query)
+        results = []
+        
+        # Поиск по ID
+        try:
+            order = await get_order(num)
+            if order:
+                results.append(order)
+        except:
+            pass
+        
+        # Поиск по сумме в юанях
+        async with pool.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT * FROM orders WHERE amount_yuan = %s ORDER BY id DESC LIMIT 20",
+                (num,)
+            )
+            rows = await cur.fetchall()
+            for row in rows:
+                # Проверяем, нет ли уже этой заявки в results
+                if not any(r['id'] == row['id'] for r in results):
+                    results.append(row)
+        
+        # Поиск по сумме в рублях (total)
+        async with pool.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT * FROM orders WHERE total = %s ORDER BY id DESC LIMIT 20",
+                (float(num),)
+            )
+            rows = await cur.fetchall()
+            for row in rows:
+                if not any(r['id'] == row['id'] for r in results):
+                    results.append(row)
+        
+        return results
     
     # Поиск по тексту (username, контакт, реквизиты)
     async with pool.cursor(row_factory=dict_row) as cur:
