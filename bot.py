@@ -61,6 +61,7 @@ class OrderState(StatesGroup):
 
 class AdminState(StatesGroup):
     waiting_new_rate = State()
+    waiting_receipt = State()
 
 
 def is_admin(user_id):
