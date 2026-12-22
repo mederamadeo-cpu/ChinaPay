@@ -220,8 +220,9 @@ async def search_orders(query):
     """Поиск заявок по ID, сумме (¥/₽), username, контакту"""
     query = query.strip()
     q_lower = query.lower()
-    results = {}
+    results = {}  # дедупликация по id
 
+    # 1. Точный поиск по ID (#14)
     if query.startswith('#'):
         try:
             order = await get_order(int(query.lstrip('#')))
@@ -231,14 +232,17 @@ async def search_orders(query):
             pass
         return list(results.values())
 
+    # 2. Число → ищем по ID + сумме¥ + сумме₽ + контакту + username
     if query.isdigit():
         num = int(query)
+        # по ID
         try:
             order = await get_order(num)
             if order:
                 results[order['id']] = order
         except:
             pass
+        # по сумме в юанях
         async with pool.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 "SELECT * FROM orders WHERE amount_yuan = %s ORDER BY id DESC LIMIT 20",
@@ -246,6 +250,7 @@ async def search_orders(query):
             )
             for row in await cur.fetchall():
                 results[row['id']] = row
+        # по сумме в рублях
         async with pool.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 "SELECT * FROM orders WHERE total = %s ORDER BY id DESC LIMIT 20",
@@ -253,6 +258,7 @@ async def search_orders(query):
             )
             for row in await cur.fetchall():
                 results[row['id']] = row
+        # по контакту и username (для номеров телефонов!)
         async with pool.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 "SELECT * FROM orders WHERE contact LIKE %s OR LOWER(username) LIKE %s ORDER BY id DESC LIMIT 20",
@@ -262,6 +268,7 @@ async def search_orders(query):
                 results[row['id']] = row
         return list(results.values())
 
+    # 3. Текст → username, контакт, реквизиты
     async with pool.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             """SELECT * FROM orders 
