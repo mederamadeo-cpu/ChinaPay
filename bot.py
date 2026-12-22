@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import json
+import urllib.parse
 from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
@@ -41,6 +43,7 @@ RATES = {
 MIN_AMOUNT = 500
 NEW_CLIENT_DISCOUNT = 0.05
 MAX_ORDERS_PER_HOUR = 15
+BOT_USERNAME = ""
 
 bot = Bot(token=BOT_TOKEN)
 storage = MemoryStorage()
@@ -213,8 +216,6 @@ async def get_completed_orders_count():
     return done
 
 
-# ===== ТАЙМЕР ИСТЕЧЕНИЯ ЗАЯВКИ =====
-
 async def expire_order(order_id, user_id):
     await asyncio.sleep(ORDER_EXPIRE_MINUTES * 60)
     from db import get_order, update_order_status
@@ -232,8 +233,6 @@ async def expire_order(order_id, user_id):
             logger.error(f"Ошибка уведомления об истечении: {e}")
         logger.info(f"Заявка #{order_id} истекла по таймеру")
 
-
-# ===== УВЕДОМЛЕНИЕ КЛИЕНТУ С ЧЕКОМ =====
 
 async def send_completion_notification(user_id, order_id, receipt_file_id=None, receipt_text=None):
     from db import get_order
@@ -938,29 +937,24 @@ async def cmd_find(message: Message):
     if not is_admin(message.from_user.id):
         await message.answer("🔒 Доступ запрещён.")
         return
-    
     query = message.text.replace("/find", "").strip()
-    
     if not query:
         await message.answer(
             "🔍 <b>Поиск заявок</b>\n\n"
             "Используйте:\n"
             "/find @username\n"
             "/find 89012345678\n"
-            "/find 50000\n"
+            "/find 3000\n"
             "/find #123\n\n"
             "Найдёт заявки по username, контакту, сумме или ID.",
             parse_mode="HTML"
         )
         return
-    
     from db import search_orders
     results = await search_orders(query)
-    
     if not results:
         await message.answer(f"❌ Ничего не найдено по запросу: <b>{query}</b>", parse_mode="HTML")
         return
-    
     text = f"🔍 <b>Найдено: {len(results)} заявок</b>\n\n"
     for o in results:
         s = STATUS_MAP.get(o['status'], "")
@@ -972,7 +966,6 @@ async def cmd_find(message: Message):
             f"📞 {o['contact']}\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
         )
-    
     await message.answer(text, parse_mode="HTML")
 
 
@@ -1193,6 +1186,7 @@ async def process_new_rate(message: Message, state: FSMContext):
         RATES["RUB"] = new_rates
         await state.clear()
         await message.answer(f"✅ Курс обновлён:\n{new_rates}")
+        await post_rates_to_channel()
     except Exception as e:
         await message.answer(f"❌ Ошибка: {e}")
 
@@ -1261,21 +1255,119 @@ async def cmd_level(message: Message):
     await message.answer(text, parse_mode="HTML")
 
 
+@router.message(Command("post_now"))
+async def cmd_post_now(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("🔒")
+        return
+    await post_rates_to_channel()
+    await message.answer("✅ Карточка курсов опубликована в канал.")
+
+
+# ===== АВТОПОСТИНГ КУРСОВ С ГРАФИКОМ =====
+
+def build_chart_url(history):
+    """Строит URL графика через QuickChart.io"""
+    if len(history) < 2:
+        return None
+    labels = []
+    rub_data = []
+    usdt_data = []
+    for h in history:
+        try:
+            dt = datetime.fromisoformat(h['created_at'])
+            labels.append(dt.strftime("%d.%m %H:%M"))
+        except:
+            labels.append("")
+        rub_data.append(h['rub_rate'])
+        usdt_data.append(h['usdt_rate'])
+    chart_config = {
+        "type": "line",
+        "data": {
+            "labels": labels,
+            "datasets": [
+                {
+                    "label": "₽/¥ (от 10000¥)",
+                    "data": rub_data,
+                    "borderColor": "#10b981",
+                    "backgroundColor": "rgba(16,185,129,0.15)",
+                    "fill": True,
+                    "tension": 0.3
+                },
+                {
+                    "label": "¥/USDT (от 10000¥)",
+                    "data": usdt_data,
+                    "borderColor": "#3b82f6",
+                    "backgroundColor": "rgba(59,130,246,0.15)",
+                    "fill": True,
+                    "tension": 0.3
+                }
+            ]
+        },
+        "options": {
+            "title": {"display": True, "text": "📈 Динамика курса ChinaPay", "fontSize": 18},
+            "legend": {"display": True, "position": "bottom"},
+            "scales": {"yAxes": [{"ticks": {"beginAtZero": False}}]}
+        }
+    }
+    json_str = json.dumps(chart_config)
+    encoded = urllib.parse.quote(json_str)
+    return f"https://quickchart.io/chart?c={encoded}&w=800&h=400&bkg=white"
+
+
+def format_delta(current, previous):
+    if previous is None:
+        return ""
+    diff = current - previous
+    if abs(diff) < 0.001:
+        return "  ➡️ 0.00"
+    if diff > 0:
+        return f"  📈 +{diff:.2f}"
+    return f"  📉 {diff:.2f}"
+
+
 async def post_rates_to_channel():
     if not CHANNEL_ID:
         return
+    from db import save_rate_snapshot, get_rate_history
+
+    main_rub = RATES["RUB"].get(10000, list(RATES["RUB"].values())[-1])
+    main_usdt = RATES["USDT"].get(10000, list(RATES["USDT"].values())[-1])
+
+    history = await get_rate_history(limit=24)
+    prev_rub = history[-1]['rub_rate'] if history else None
+    prev_usdt = history[-1]['usdt_rate'] if history else None
+
+    await save_rate_snapshot(main_rub, main_usdt)
+
     now = datetime.now().strftime("%d.%m.%Y %H:%M")
-    text = f"📊 <b>Курсы ChinaPay на {now}</b>\n\n🇷🇺 <b>Рубли → Юани:</b>\n"
+    text = f"📊 <b>КУРСЫ CHINAPAY</b> · {now}\n\n"
+    text += "🇷🇺 <b>Рубли → Юани</b>\n"
     for t, r in sorted(RATES["RUB"].items()):
-        text += f"  от {t:,}¥ — {r} ₽/¥\n"
-    text += "\n💵 <b>USDT → Юани:</b>\n"
+        delta = ""
+        if t == 10000:
+            delta = format_delta(r, prev_rub)
+        text += f"  от {t:,}¥ — {r} ₽/¥{delta}\n"
+    text += "\n💵 <b>USDT → Юани</b>\n"
     for t, r in sorted(RATES["USDT"].items()):
-        text += f"  от {t:,}¥ — {r} ¥/USDT\n"
-    text += "\n💎 От 30 000¥ — индивидуальный курс: @AmadeoMeder"
+        delta = ""
+        if t == 10000:
+            delta = format_delta(r, prev_usdt)
+        text += f"  от {t:,}¥ — {r} ¥/USDT{delta}\n"
+    text += "\n💎 От 30 000¥ — индивидуальный курс\n"
+    text += f"🔗 Перевод: @{BOT_USERNAME}\n"
+    text += f"⭐ Отзывы: {REVIEW_CHANNEL}"
+
+    history = await get_rate_history(limit=24)
+    chart_url = build_chart_url(history)
+
     try:
-        await bot.send_message(CHANNEL_ID, text, parse_mode="HTML")
+        if chart_url:
+            await bot.send_photo(CHANNEL_ID, photo=chart_url, caption=text, parse_mode="HTML")
+        else:
+            await bot.send_message(CHANNEL_ID, text, parse_mode="HTML")
     except Exception as e:
-        logger.error(f"Ошибка: {e}")
+        logger.error(f"Ошибка автопостинга: {e}")
 
 
 async def scheduled_post():
@@ -1285,6 +1377,7 @@ async def scheduled_post():
 
 
 async def main():
+    global BOT_USERNAME
     from db import init_db, check_db
     print("Запуск бота...")
     await init_db()
@@ -1293,6 +1386,7 @@ async def main():
     print(f"📊 В базе: {total} заявок, {done} выполнено")
     try:
         me = await bot.get_me()
+        BOT_USERNAME = me.username
         print(f"Подключено! Бот: @{me.username}")
     except Exception as e:
         print(f"ОШИБКА: {e}")
