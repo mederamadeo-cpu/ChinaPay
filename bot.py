@@ -30,6 +30,7 @@ BYBIT_P2P_LINK = os.getenv("BYBIT_P2P_LINK", "")
 LEGAL_STATUS = os.getenv("LEGAL_STATUS", "")
 LEGAL_INN = os.getenv("LEGAL_INN", "")
 OFFER_LINK = os.getenv("OFFER_LINK", "")
+LARGE_AMOUNT_THRESHOLD = 30000  # порог для индивидуального курса
 
 RATES = {
     "RUB": {500: 12.9, 1000: 12.85, 3000: 12.8, 10000: 12.75, 30000: 12.7},
@@ -278,11 +279,11 @@ async def cmd_start_ref(message: Message, state: FSMContext):
         "🎁 <b>Первый перевод — скидка 5 коп</b>\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
         "🛡️ <b>КАК МЫ РАБОТАЕМ ЧЕСТНО:</b>\n\n"
-        "1️⃣ Первые сделки — до 10 000¥ (ваша безопасность)\n"
+        "1️⃣ Тестовый перевод от 500¥ — проверьте скорость\n"
         "2️⃣ Видео-отзывы с экраном в канале\n"
         "3️⃣ Публичный лог всех сделок\n"
         "4️⃣ Я — реальный человек: @AmadeoMeder\n"
-        "5️⃣ Тестовый перевод от 500¥\n\n"
+        "5️⃣ Индивидуальный курс для сумм от 30 000¥\n\n"
         "⚠️ Мы НЕ берём комиссию за «гарант».\n"
         "Наш заработок — разница курсов (прозрачно).\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -309,11 +310,11 @@ async def cmd_start(message: Message, state: FSMContext):
         "🎁 <b>Первый перевод — скидка 5 коп</b>\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
         "🛡️ <b>КАК МЫ РАБОТАЕМ ЧЕСТНО:</b>\n\n"
-        "1️⃣ Первые сделки — до 10 000¥ (ваша безопасность)\n"
+        "1️⃣ Тестовый перевод от 500¥ — проверьте скорость\n"
         "2️⃣ Видео-отзывы с экраном в канале\n"
         "3️⃣ Публичный лог всех сделок\n"
         "4️⃣ Я — реальный человек: @AmadeoMeder\n"
-        "5️⃣ Тестовый перевод от 500¥\n\n"
+        "5️⃣ Индивидуальный курс для сумм от 30 000¥\n\n"
         "⚠️ Мы НЕ берём комиссию за «гарант».\n"
         "Наш заработок — разница курсов (прозрачно).\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -548,6 +549,7 @@ async def admin_status_btn(callback: CallbackQuery):
     text += "\n💵 USDT→¥:\n"
     for t, r in sorted(RATES["USDT"].items()):
         text += f"  от {t:,}¥ — {r} ¥\n"
+    text += "\n💎 <b>От 30 000¥</b> — индивидуальный курс, напишите @AmadeoMeder"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
@@ -644,12 +646,34 @@ async def process_amount(message: Message, state: FSMContext):
     if amount_yuan < MIN_AMOUNT:
         await message.answer(f"⚠️ Минимум {MIN_AMOUNT} ¥", reply_markup=get_back_keyboard())
         return
+    
     data = await state.get_data()
     currency = data.get("currency")
     rate = find_rate(amount_yuan, currency)
+    
+    # Для крупных сумм — предлагаем индивидуальный курс
+    if amount_yuan >= LARGE_AMOUNT_THRESHOLD:
+        result = (
+            "💎 <b>КРУПНАЯ СУММА — ИНДИВИДУАЛЬНЫЙ КУРС</b>\n\n"
+            f"Вы указали <b>{amount_yuan:,.0f} ¥</b> — это крупная сумма.\n\n"
+            f"Для таких переводов мы предлагаем <b>индивидуальный курс</b>,\n"
+            f"который будет выгоднее стандартного!\n\n"
+            f"📞 Напишите лично: @AmadeoMeder\n"
+            f"Или оставьте заявку — менеджер свяжется с вами."
+        )
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="💬 Написать админу", url="https://t.me/AmadeoMeder")],
+            [InlineKeyboardButton(text="📝 Всё равно создать заявку", callback_data="menu_order")],
+            [InlineKeyboardButton(text="◀️ В меню", callback_data="menu_back")],
+        ])
+        await state.clear()
+        await message.answer(result, reply_markup=keyboard, parse_mode="HTML")
+        return
+    
     if rate is None:
         await message.answer("❌ Не удалось подобрать курс", reply_markup=get_back_keyboard())
         return
+    
     if currency == "RUB":
         total = amount_yuan * rate
         result = (
@@ -691,7 +715,7 @@ async def cmd_order(message: Message, state: FSMContext):
         await message.answer(f"⚠️ Лимит: {MAX_ORDERS_PER_HOUR} заявок в час. Попробуйте позже.", parse_mode="HTML")
         return
     await state.set_state(OrderState.waiting_amount)
-    await message.answer(f"📝 <b>ЗАЯВКА</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥", parse_mode="HTML")
+    await message.answer(f"📝 <b>ЗАЯВКА</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥\n\n💎 Для сумм от 30 000¥ — индивидуальный курс, напишите @AmadeoMeder", parse_mode="HTML")
 
 
 @router.message(OrderState.waiting_amount)
@@ -704,6 +728,19 @@ async def order_amount(message: Message, state: FSMContext):
     if amount < MIN_AMOUNT:
         await message.answer(f"⚠️ Минимум {MIN_AMOUNT} ¥")
         return
+    
+    # Для крупных сумм — предупреждение об индивидуальном курсе
+    if amount >= LARGE_AMOUNT_THRESHOLD:
+        await message.answer(
+            f"💎 <b>Крупная сумма: {amount:,.0f} ¥</b>\n\n"
+            f"Для таких переводов действует <b>индивидуальный курс</b>,\n"
+            f"который будет выгоднее стандартного!\n\n"
+            f"Продолжите оформление — менеджер свяжется с вами\n"
+            f"и согласует лучший курс.\n\n"
+            f"Или напишите лично: @AmadeoMeder",
+            parse_mode="HTML"
+        )
+    
     await state.update_data(amount_yuan=amount)
     await state.set_state(OrderState.waiting_requisites)
     await message.answer(
@@ -762,17 +799,6 @@ async def order_contact(message: Message, state: FSMContext):
     from db import add_order, get_user_orders, get_referrer_id, add_referral_bonus
     past_orders = await get_user_orders(message.from_user.id)
     is_new = (len(past_orders) == 0)
-
-    if is_new and amount > 10000:
-        await message.answer(
-            f"⚠️ Для новых клиентов лимит первой сделки — <b>10 000¥</b>.\n\n"
-            f"Вы указали <b>{amount:,.0f}¥</b>.\n\n"
-            f"После 1-2 успешных сделок лимит будет снят.\n"
-            f"Это для вашей безопасности.",
-            reply_markup=get_client_menu(),
-            parse_mode="HTML"
-        )
-        return
 
     referrer_id = await get_referrer_id(message.from_user.id)
     referrer_bonus = 0
@@ -840,11 +866,20 @@ async def order_contact(message: Message, state: FSMContext):
     if not SBP_PHONE and not WALLET_ADDRESS and not BYBIT_USERNAME:
         pay_block += "⚠️ Способы оплаты не настроены. Свяжитесь с @AmadeoMeder\n\n"
 
+    # Добавляем пометку для крупных сумм
+    large_amount_note = ""
+    if amount >= LARGE_AMOUNT_THRESHOLD:
+        large_amount_note = (
+            f"💎 <b>Крупная сумма!</b> Менеджер свяжется с вами\n"
+            f"и согласует <b>индивидуальный курс</b>.\n\n"
+        )
+
     result_text = (
         f"✅ <b>Заявка #{order_id} создана!</b>\n\n"
         f"💰 К получению: <b>{amount:,.2f} ¥</b>\n"
         f"💳 К оплате: <b>{total_rub:,.2f} ₽</b>\n"
         f"💱 Курс: <code>{effective_rate} ₽/¥</code>{discount_text}\n\n"
+        f"{large_amount_note}"
         f"{pay_block}"
         f"После оплаты нажмите «💳 Я оплатил».\n\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
@@ -863,6 +898,12 @@ async def order_contact(message: Message, state: FSMContext):
         await message.answer(result_text, reply_markup=keyboard, parse_mode="HTML")
 
     admin_keyboard = get_payment_confirm_keyboard(order_id, message.from_user.id)
+    
+    # Пометка для админа о крупной сумме
+    large_admin_note = ""
+    if amount >= LARGE_AMOUNT_THRESHOLD:
+        large_admin_note = "\n💎 <b>КРУПНАЯ СУММА</b> — согласовать индивидуальный курс!"
+    
     admin_text = (
         f"🆕 <b>Новая заявка #{order_id}!</b>\n\n"
         f"👤 <b>От:</b> @{message.from_user.username or 'без username'}{' 🎁НОВЫЙ' if is_new else ''}"
@@ -873,6 +914,7 @@ async def order_contact(message: Message, state: FSMContext):
         f"📋 <b>Реквизиты получателя:</b>\n{data['requisites']}\n\n"
         f"📞 <b>Контакт:</b> {message.text}\n\n"
         f"📊 <b>Статус:</b> 💳 Ожидает оплаты\n\n"
+        f"{large_admin_note}"
         f"⏰ <i>{datetime.now().strftime('%d.%m.%Y %H:%M')}</i>"
     )
     qr = data.get("qr", "")
@@ -886,7 +928,7 @@ async def order_contact(message: Message, state: FSMContext):
         if qr and qr.startswith("http"):
             admin_text += f"\n\n🔗 <b>QR:</b> {qr}"
         await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
-    logger.info(f"Создана заявка #{order_id} (новый={is_new}, реферал={referrer_id})")
+    logger.info(f"Создана заявка #{order_id} (новый={is_new}, реферал={referrer_id}, крупная={amount >= LARGE_AMOUNT_THRESHOLD})")
 
 
 @router.message(Command("my_orders"))
@@ -915,8 +957,9 @@ async def cmd_admin_orders(message: Message):
         return
     for o in orders:
         s = STATUS_MAP.get(o['status'], "")
+        large_mark = " 💎" if o['amount_yuan'] >= LARGE_AMOUNT_THRESHOLD else ""
         text = (
-            f"📋 <b>#{o['id']}</b>\n👤 @{o['username']}\n"
+            f"📋 <b>#{o['id']}{large_mark}</b>\n👤 @{o['username']}\n"
             f"💰 {o['amount_yuan']:,.0f} ¥\n💳 {o['total']:,.0f} ₽\n📊 {s}"
         )
         await message.answer(text, parse_mode="HTML")
@@ -1180,6 +1223,7 @@ async def cmd_set_rate(message: Message, state: FSMContext):
         await message.answer("🔒")
         return
     await state.set_state(AdminState.waiting_new_rate)
+    await message.answer("⚙️ <b>Курс RUB</b>\n\nФормат:\n<code>500:12.9, 1000:12.85, 3000:12.8, 10000:12.75, 30000:12.7</code>\n\n💎 От 30 000¥ — индивидуальный курс", parse_mode="HTML")
     await message.answer("⚙️ <b>Курс RUB</b>\n\nФормат:\n<code>500:12.9, 1000:12.85, 3000:12.8, 10000:12.75, 30000:12.7</code>", parse_mode="HTML")
 
 
@@ -1203,7 +1247,7 @@ async def cmd_status(message: Message):
     if not is_admin(message.from_user.id):
         await message.answer("🔒")
         return
-    await message.answer(f"📊 RUB: {RATES['RUB']}\n\n💵 USDT: {RATES['USDT']}")
+    await message.answer(f"📊 RUB: {RATES['RUB']}\n\n💵 USDT: {RATES['USDT']}\n\n💎 От 30 000¥ — индивидуальный курс")
 
 
 @router.message(Command("stats"))
@@ -1220,10 +1264,12 @@ async def cmd_stats(message: Message):
     total_rub = sum(o['total'] for o in orders)
     new_count = sum(1 for o in orders if o['status'] == 'new')
     done_count = sum(1 for o in orders if o['status'] == 'done')
+    large_count = sum(1 for o in orders if o['amount_yuan'] >= LARGE_AMOUNT_THRESHOLD)
     text = (
         "📊 <b>СТАТИСТИКА</b>\n\n"
         f"📋 Всего: <b>{len(orders)}</b>\n🆕 Новых: <b>{new_count}</b>\n"
-        f"✅ Выполнено: <b>{done_count}</b>\n\n💰 Оборот: {total_sum:,.0f} ¥ / {total_rub:,.0f} ₽"
+        f"✅ Выполнено: <b>{done_count}</b>\n💎 Крупных (от 30к¥): <b>{large_count}</b>\n\n"
+        f"💰 Оборот: {total_sum:,.0f} ¥ / {total_rub:,.0f} ₽"
     )
     await message.answer(text, parse_mode="HTML")
 
@@ -1238,6 +1284,8 @@ async def cmd_help(message: Message, state: FSMContext):
         "/calc — курс\n/order — заявка\n/my_orders — мои заявки\n/ref — пригласить друга\n/reviews — отзывы\n/help — справка\n\n"
         "💰 Минимум: 500 ¥\n⏱️ Время: 5-15 мин\n🕐 Работаем: <b>24/7</b>\n"
         "💳 Оплата: <b>СБП</b> / <b>USDT</b> / <b>Bybit P2P</b>\n🎁 Первым — скидка 5 коп\n\n"
+        "💎 <b>Крупные суммы (от 30 000¥):</b>\n"
+        "Индивидуальный курс — напишите @AmadeoMeder\n\n"
         "🛡️ <b>Гарант:</b> деньги заморожены до подтверждения получения юаней\n\n"
         f"⭐ Отзывы: {REVIEW_CHANNEL}\n"
         f"📞 Поддержка: @AmadeoMeder"
@@ -1262,6 +1310,7 @@ async def post_rates_to_channel():
     text += "\n💵 <b>USDT → Юани:</b>\n"
     for t, r in sorted(RATES["USDT"].items()):
         text += f"  от {t:,}¥ — {r} ¥/USDT\n"
+    text += "\n💎 <b>От 30 000¥</b> — индивидуальный курс, напишите @AmadeoMeder"
     try:
         await bot.send_message(CHANNEL_ID, text, parse_mode="HTML")
     except Exception as e:
