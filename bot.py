@@ -1,9 +1,9 @@
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message, CallbackQuery, FSInputFile, BufferedInputFile
+from aiogram.types import Message, CallbackQuery, FSInputFile, BufferedInputFile, CopyTextButton
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -30,7 +30,8 @@ BYBIT_P2P_LINK = os.getenv("BYBIT_P2P_LINK", "")
 LEGAL_STATUS = os.getenv("LEGAL_STATUS", "")
 LEGAL_INN = os.getenv("LEGAL_INN", "")
 OFFER_LINK = os.getenv("OFFER_LINK", "")
-LARGE_AMOUNT_THRESHOLD = 30000  # порог для индивидуального курса
+LARGE_AMOUNT_THRESHOLD = 30000
+ORDER_EXPIRE_MINUTES = 30
 
 RATES = {
     "RUB": {500: 12.9, 1000: 12.85, 3000: 12.8, 10000: 12.75, 30000: 12.7},
@@ -55,6 +56,7 @@ class CalcState(StatesGroup):
 
 class OrderState(StatesGroup):
     waiting_amount = State()
+    waiting_receiver_type = State()
     waiting_requisites = State()
     waiting_qr = State()
     waiting_contact = State()
@@ -82,6 +84,13 @@ STATUS_MAP = {
     "in_work": "⏳ В работе",
     "done": "✅ Выполнена",
     "cancelled": "❌ Отменена",
+    "expired": "⌛ Истекла",
+}
+
+RECEIVER_MAP = {
+    "alipay": "🔵 AliPay",
+    "wechat": "🟢 WeChat Pay",
+    "card": "🟡 Банковская карта",
 }
 
 
@@ -90,6 +99,7 @@ def get_client_menu():
         [InlineKeyboardButton(text="🚀 Запустить бота", callback_data="menu_start")],
         [InlineKeyboardButton(text="💱 Калькулятор курса", callback_data="menu_calc")],
         [InlineKeyboardButton(text="📝 Создать заявку", callback_data="menu_order")],
+        [InlineKeyboardButton(text="⭐ Мой уровень", callback_data="menu_level")],
         [InlineKeyboardButton(text="🎁 Пригласить друга", callback_data="menu_ref")],
         [InlineKeyboardButton(text="⭐ Отзывы", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
         [InlineKeyboardButton(text="❓ Помощь", url="https://t.me/AmadeoMeder")],
@@ -131,6 +141,15 @@ def get_currency_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🇷🇺 Рубли → Юани", callback_data="calc_rub")],
         [InlineKeyboardButton(text="💵 USDT → Юани", callback_data="calc_usdt")],
+        [InlineKeyboardButton(text="◀️ Назад", callback_data="menu_back")],
+    ])
+
+
+def get_receiver_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔵 AliPay", callback_data="recv_alipay")],
+        [InlineKeyboardButton(text="🟢 WeChat Pay", callback_data="recv_wechat")],
+        [InlineKeyboardButton(text="🟡 Банковская карта", callback_data="recv_card")],
         [InlineKeyboardButton(text="◀️ Назад", callback_data="menu_back")],
     ])
 
@@ -191,61 +210,58 @@ def find_rate(amount, currency):
 async def get_completed_orders_count():
     from db import check_db
     total, done = await check_db()
-    print(f"📊 Счётчик: {done} выполненных из {total} всего")
     return done
 
 
-# ===== ФУНКЦИЯ ОТПРАВКИ УВЕДОМЛЕНИЯ КЛИЕНТУ С ЧЕКОМ =====
+# ===== ТАЙМЕР ИСТЕЧЕНИЯ ЗАЯВКИ =====
+
+async def expire_order(order_id, user_id):
+    await asyncio.sleep(ORDER_EXPIRE_MINUTES * 60)
+    from db import get_order, update_order_status
+    order = await get_order(order_id)
+    if order and order['status'] == 'new':
+        await update_order_status(order_id, 'expired')
+        try:
+            await bot.send_message(
+                user_id,
+                f"⌛ <b>Инвойс по заявке #{order_id} истёк.</b>\n\n"
+                f"Курс мог измениться. Создайте новую заявку, если перевод ещё актуален.",
+                parse_mode="HTML"
+            )
+        except Exception as e:
+            logger.error(f"Ошибка уведомления об истечении: {e}")
+        logger.info(f"Заявка #{order_id} истекла по таймеру")
+
+
+# ===== УВЕДОМЛЕНИЕ КЛИЕНТУ С ЧЕКОМ =====
 
 async def send_completion_notification(user_id, order_id, receipt_file_id=None, receipt_text=None):
-    """Отправляет клиенту уведомление о выполнении + чек (если есть)"""
     from db import get_order
-    
     order = await get_order(order_id)
-    
     review_keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📹 Оставить видео-отзыв", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
         [InlineKeyboardButton(text="⭐ Написать текстовый отзыв", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
     ])
-    
     notification_text = (
         f"✅ <b>Заявка #{order_id} выполнена!</b>\n\n"
         f"💰 Сумма: <b>{order['amount_yuan']:,.0f} ¥</b>\n"
         f"💳 Оплачено: <b>{order['total']:,.0f} ₽</b>\n"
         f"💱 Курс: <code>{order['rate']} ₽/¥</code>\n\n"
     )
-    
     if receipt_text:
-        notification_text += (
-            f"📄 <b>Чек об оплате:</b>\n"
-            f"{receipt_text}\n\n"
-        )
-    
+        notification_text += f"📄 <b>Чек об оплате:</b>\n{receipt_text}\n\n"
     notification_text += (
-        f"📹 <b>Пожалуйста, запишите короткий видео-отзыв:</b>\n"
-        f"1. Откройте экран получения юаней (AliPay/WeChat)\n"
+        f"📹 <b>Запишите короткий видео-отзыв:</b>\n"
+        f"1. Откройте экран получения юаней\n"
         f"2. Запишите видео 10-15 секунд\n"
         f"3. Отправьте в канал: {REVIEW_CHANNEL}\n\n"
-        f"Ваш отзыв поможет другим клиентам решиться на перевод! 💪\n\n"
         f"Спасибо за доверие! 🙏"
     )
-    
     try:
         if receipt_file_id:
-            await bot.send_photo(
-                user_id,
-                photo=receipt_file_id,
-                caption=notification_text,
-                reply_markup=review_keyboard,
-                parse_mode="HTML"
-            )
+            await bot.send_photo(user_id, photo=receipt_file_id, caption=notification_text, reply_markup=review_keyboard, parse_mode="HTML")
         else:
-            await bot.send_message(
-                user_id,
-                notification_text,
-                reply_markup=review_keyboard,
-                parse_mode="HTML"
-            )
+            await bot.send_message(user_id, notification_text, reply_markup=review_keyboard, parse_mode="HTML")
     except Exception as e:
         logger.error(f"Ошибка отправки уведомления клиенту: {e}")
 
@@ -269,39 +285,16 @@ async def cmd_start_ref(message: Message, state: FSMContext):
                     f"💰 Бонус {REFERRAL_BONUS} ₽ будет начислен после его первой сделки.",
                     parse_mode="HTML"
                 )
-                logger.info(f"Реферал: {referrer_id} → {message.from_user.id}")
-
-    text = (
-        "🇨🇳 <b>CHINAPAY — ПЕРЕВОДЫ В КИТАЙ</b>\n\n"
-        "⚡ <b>5 МИНУТ</b> — средний перевод\n"
-        "💹 <b>от 12.7 ₽/¥</b> — дешевле рынка\n"
-        "🕐 <b>24/7</b> — работаем круглосуточно\n"
-        "🎁 <b>Первый перевод — скидка 5 коп</b>\n\n"
-        "━━━━━━━━━━━━━━━━━━━━\n\n"
-        "🛡️ <b>КАК МЫ РАБОТАЕМ ЧЕСТНО:</b>\n\n"
-        "1️⃣ Тестовый перевод от 500¥ — проверьте скорость\n"
-        "2️⃣ Видео-отзывы с экраном в канале\n"
-        "3️⃣ Публичный лог всех сделок\n"
-        "4️⃣ Я — реальный человек: @AmadeoMeder\n"
-        "5️⃣ Индивидуальный курс для сумм от 30 000¥\n\n"
-        "⚠️ Мы НЕ берём комиссию за «гарант».\n"
-        "Наш заработок — разница курсов (прозрачно).\n\n"
-        "━━━━━━━━━━━━━━━━━━━━\n\n"
-        "👋 Добро пожаловать!\n\n"
-        "Выберите действие в меню ниже 👇"
-    )
-    keyboard = get_admin_menu() if is_admin(message.from_user.id) else get_client_menu()
-    img = get_image("welcome.png")
-    if img:
-        await message.answer_photo(photo=img, caption=text, reply_markup=keyboard, parse_mode="HTML")
-    else:
-        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
-    logger.info(f"Пользователь {message.from_user.id} запустил /start (ref={ref_code})")
+    await send_welcome(message, is_admin(message.from_user.id))
 
 
 @router.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
+    await send_welcome(message, is_admin(message.from_user.id))
+
+
+async def send_welcome(target, admin_flag):
     text = (
         "🇨🇳 <b>CHINAPAY — ПЕРЕВОДЫ В КИТАЙ</b>\n\n"
         "⚡ <b>5 МИНУТ</b> — средний перевод\n"
@@ -315,19 +308,16 @@ async def cmd_start(message: Message, state: FSMContext):
         "3️⃣ Публичный лог всех сделок\n"
         "4️⃣ Я — реальный человек: @AmadeoMeder\n"
         "5️⃣ Индивидуальный курс для сумм от 30 000¥\n\n"
-        "⚠️ Мы НЕ берём комиссию за «гарант».\n"
-        "Наш заработок — разница курсов (прозрачно).\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
         "👋 Добро пожаловать!\n\n"
         "Выберите действие в меню ниже 👇"
     )
-    keyboard = get_admin_menu() if is_admin(message.from_user.id) else get_client_menu()
+    keyboard = get_admin_menu() if admin_flag else get_client_menu()
     img = get_image("welcome.png")
     if img:
-        await message.answer_photo(photo=img, caption=text, reply_markup=keyboard, parse_mode="HTML")
+        await target.answer_photo(photo=img, caption=text, reply_markup=keyboard, parse_mode="HTML")
     else:
-        await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
-    logger.info(f"Пользователь {message.from_user.id} запустил /start")
+        await target.answer(text, reply_markup=keyboard, parse_mode="HTML")
 
 
 # ===== КНОПКИ МЕНЮ =====
@@ -389,6 +379,34 @@ async def menu_my_orders(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.data == "menu_level")
+async def menu_level(callback: CallbackQuery):
+    from db import get_user_level
+    info = await get_user_level(callback.from_user.id)
+    if info["next"]:
+        progress = f"До следующего уровня: <b>{info['next'] - info['total']:,.0f} ¥</b>"
+    else:
+        progress = "🏆 Максимальный уровень достигнут!"
+    text = (
+        "⭐ <b>ВАШ УРОВЕНЬ</b>\n\n"
+        f"{info['label']}\n\n"
+        f"💰 Переведено: <b>{info['total']:,.0f} ¥</b>\n"
+        f"🎁 Скидка: <b>{info['discount']:.2f} ₽/¥</b>\n\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 <b>Уровни:</b>\n"
+        f"🥉 Bronze — 0-50 000¥ — базовый курс\n"
+        f"🥈 Silver — 50 000¥ — скидка 5 коп\n"
+        f"🥇 Gold — 200 000¥ — скидка 10 коп\n"
+        f"💎 Platinum — 500 000¥ — индивидуальный\n\n"
+        f"{progress}"
+    )
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML")
+    except:
+        await callback.message.answer(text, parse_mode="HTML")
+    await callback.answer()
+
+
 @router.callback_query(F.data == "menu_ref")
 async def menu_ref(callback: CallbackQuery):
     me = await bot.get_me()
@@ -400,48 +418,13 @@ async def menu_ref(callback: CallbackQuery):
         f"💰 Бонус: <b>{REFERRAL_BONUS} ₽</b> за каждого друга\n"
         f"👥 Приглашено: <b>{stats['count']}</b>\n"
         f"💵 Заработано: <b>{stats['total']:,.0f} ₽</b>\n\n"
-        f"🔗 <b>Ваша ссылка:</b>\n"
-        f"<code>{ref_link}</code>\n\n"
-        f"📋 <b>Как это работает:</b>\n"
-        f"1. Отправьте ссылку другу\n"
-        f"2. Друг создаёт заявку через вашу ссылку\n"
-        f"3. После выполнения его заявки — вам начисляется {REFERRAL_BONUS} ₽\n"
-        f"4. Бонус применяется как скидка на следующий перевод"
+        f"🔗 <b>Ваша ссылка:</b>\n<code>{ref_link}</code>"
     )
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
         await callback.message.answer(text, parse_mode="HTML")
     await callback.answer()
-
-
-@router.message(Command("ref"))
-async def cmd_ref(message: Message):
-    me = await bot.get_me()
-    ref_link = f"https://t.me/{me.username}?start=ref_{message.from_user.id}"
-    from db import get_referral_stats
-    stats = await get_referral_stats(message.from_user.id)
-    text = (
-        "🎁 <b>ВАША РЕФЕРАЛЬНАЯ ССЫЛКА</b>\n\n"
-        f"💰 Бонус: {REFERRAL_BONUS} ₽ за друга\n"
-        f"👥 Приглашено: {stats['count']}\n"
-        f"💵 Заработано: {stats['total']:,.0f} ₽\n\n"
-        f"🔗 Ссылка:\n<code>{ref_link}</code>"
-    )
-    await message.answer(text, parse_mode="HTML")
-
-
-@router.message(Command("reviews"))
-async def cmd_reviews(message: Message):
-    await message.answer(
-        f"⭐ <b>Отзывы клиентов</b>\n\n"
-        f"Читайте реальные отзывы в канале:\n"
-        f"👉 {REVIEW_CHANNEL}",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="⭐ Открыть отзывы", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
-        ]),
-        parse_mode="HTML"
-    )
 
 
 @router.callback_query(F.data == "menu_back")
@@ -549,7 +532,7 @@ async def admin_status_btn(callback: CallbackQuery):
     text += "\n💵 USDT→¥:\n"
     for t, r in sorted(RATES["USDT"].items()):
         text += f"  от {t:,}¥ — {r} ¥\n"
-    text += "\n💎 <b>От 30 000¥</b> — индивидуальный курс, напишите @AmadeoMeder"
+    text += "\n💎 От 30 000¥ — индивидуальный курс"
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
     except:
@@ -568,16 +551,9 @@ async def admin_export_btn(callback: CallbackQuery):
         await callback.answer("Нет заявок для экспорта", show_alert=True)
         return
     csv_data = await export_orders_csv()
-    csv_bytes = csv_data.encode("utf-8")
-    filename = f"chinapay_orders_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
-    file = BufferedInputFile(csv_bytes, filename=filename)
-    await callback.message.answer_document(
-        document=file,
-        caption=f"📥 <b>Экспорт заявок</b>\n\nВсего: {total} | Выполнено: {done}",
-        parse_mode="HTML"
-    )
+    file = BufferedInputFile(csv_data.encode("utf-8"), filename=f"chinapay_{datetime.now().strftime('%Y%m%d_%H%M')}.csv")
+    await callback.message.answer_document(document=file, caption=f"📥 <b>Экспорт</b>\nВсего: {total} | Выполнено: {done}", parse_mode="HTML")
     await callback.answer("Экспорт готов")
-    logger.info(f"Админ {callback.from_user.id} выгрузил CSV ({total} заявок)")
 
 
 @router.callback_query(F.data == "admin_ref_btn")
@@ -590,11 +566,9 @@ async def admin_ref_btn(callback: CallbackQuery):
     ref_orders = [o for o in orders if 'referrer_id' in o.keys() and o['referrer_id']]
     total_bonuses = sum(1 for o in ref_orders if o['status'] == 'done') * REFERRAL_BONUS
     text = (
-        "🎁 <b>РЕФЕРАЛЬНАЯ СТАТИСТИКА</b>\n\n"
-        f"📋 Заявок с рефералом: <b>{len(ref_orders)}</b>\n"
-        f"✅ Выполнено (бонус начислен): <b>{total_bonuses // REFERRAL_BONUS}</b>\n"
-        f"💰 Всего бонусов: <b>{total_bonuses} ₽</b>\n\n"
-        f"💵 Бонус за друга: <b>{REFERRAL_BONUS} ₽</b>"
+        "🎁 <b>РЕФЕРАЛЫ</b>\n\n"
+        f"📋 С рефералом: <b>{len(ref_orders)}</b>\n"
+        f"💰 Всего бонусов: <b>{total_bonuses} ₽</b>"
     )
     try:
         await callback.message.edit_text(text, parse_mode="HTML")
@@ -646,20 +620,15 @@ async def process_amount(message: Message, state: FSMContext):
     if amount_yuan < MIN_AMOUNT:
         await message.answer(f"⚠️ Минимум {MIN_AMOUNT} ¥", reply_markup=get_back_keyboard())
         return
-    
     data = await state.get_data()
     currency = data.get("currency")
     rate = find_rate(amount_yuan, currency)
-    
-    # Для крупных сумм — предлагаем индивидуальный курс
     if amount_yuan >= LARGE_AMOUNT_THRESHOLD:
         result = (
             "💎 <b>КРУПНАЯ СУММА — ИНДИВИДУАЛЬНЫЙ КУРС</b>\n\n"
-            f"Вы указали <b>{amount_yuan:,.0f} ¥</b> — это крупная сумма.\n\n"
-            f"Для таких переводов мы предлагаем <b>индивидуальный курс</b>,\n"
-            f"который будет выгоднее стандартного!\n\n"
-            f"📞 Напишите лично: @AmadeoMeder\n"
-            f"Или оставьте заявку — менеджер свяжется с вами."
+            f"Вы указали <b>{amount_yuan:,.0f} ¥</b>.\n\n"
+            f"Для таких переводов — <b>индивидуальный курс</b> выгоднее стандартного!\n\n"
+            f"📞 Напишите: @AmadeoMeder\nИли создайте заявку — менеджер свяжется."
         )
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💬 Написать админу", url="https://t.me/AmadeoMeder")],
@@ -669,11 +638,9 @@ async def process_amount(message: Message, state: FSMContext):
         await state.clear()
         await message.answer(result, reply_markup=keyboard, parse_mode="HTML")
         return
-    
     if rate is None:
         await message.answer("❌ Не удалось подобрать курс", reply_markup=get_back_keyboard())
         return
-    
     if currency == "RUB":
         total = amount_yuan * rate
         result = (
@@ -681,7 +648,6 @@ async def process_amount(message: Message, state: FSMContext):
             f"💰 Получите: <b>{amount_yuan:,.2f} ¥</b>\n"
             f"💳 К оплате: <b>{total:,.2f} ₽</b>\n"
             f"💱 Курс: <code>{rate} ₽/¥</code>\n\n"
-            f"🎁 Первым — скидка 5 коп\n"
             f"⏱️ Время: <i>5-15 минут</i>"
         )
     else:
@@ -712,10 +678,10 @@ async def cmd_order(message: Message, state: FSMContext):
     from db import get_orders_last_hour
     orders_count = await get_orders_last_hour(message.from_user.id)
     if orders_count >= MAX_ORDERS_PER_HOUR:
-        await message.answer(f"⚠️ Лимит: {MAX_ORDERS_PER_HOUR} заявок в час. Попробуйте позже.", parse_mode="HTML")
+        await message.answer(f"⚠️ Лимит: {MAX_ORDERS_PER_HOUR} заявок в час.", parse_mode="HTML")
         return
     await state.set_state(OrderState.waiting_amount)
-    await message.answer(f"📝 <b>ЗАЯВКА</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥\n\n💎 Для сумм от 30 000¥ — индивидуальный курс, напишите @AmadeoMeder", parse_mode="HTML")
+    await message.answer(f"📝 <b>ЗАЯВКА</b>\n\nСумма в юанях:\nМинимум: {MIN_AMOUNT} ¥", parse_mode="HTML")
 
 
 @router.message(OrderState.waiting_amount)
@@ -728,26 +694,27 @@ async def order_amount(message: Message, state: FSMContext):
     if amount < MIN_AMOUNT:
         await message.answer(f"⚠️ Минимум {MIN_AMOUNT} ¥")
         return
-    
-    # Для крупных сумм — предупреждение об индивидуальном курсе
-    if amount >= LARGE_AMOUNT_THRESHOLD:
-        await message.answer(
-            f"💎 <b>Крупная сумма: {amount:,.0f} ¥</b>\n\n"
-            f"Для таких переводов действует <b>индивидуальный курс</b>,\n"
-            f"который будет выгоднее стандартного!\n\n"
-            f"Продолжите оформление — менеджер свяжется с вами\n"
-            f"и согласует лучший курс.\n\n"
-            f"Или напишите лично: @AmadeoMeder",
-            parse_mode="HTML"
-        )
-    
     await state.update_data(amount_yuan=amount)
-    await state.set_state(OrderState.waiting_requisites)
+    await state.set_state(OrderState.waiting_receiver_type)
     await message.answer(
-        "✅ Сумма принята.\n\n📋 <b>Реквизиты получателя в Китае:</b>\n"
-        "- Номер AliPay или WeChat\n- ФИО получателя",
+        "✅ Сумма принята.\n\n📋 <b>Как получатель получит юани?</b>",
+        reply_markup=get_receiver_keyboard(),
         parse_mode="HTML"
     )
+
+
+@router.callback_query(OrderState.waiting_receiver_type, F.data.startswith("recv_"))
+async def order_receiver_type(callback: CallbackQuery, state: FSMContext):
+    rtype = callback.data.split("_")[1]
+    await state.update_data(receiver_type=rtype)
+    await state.set_state(OrderState.waiting_requisites)
+    await callback.message.edit_text(
+        f"✅ Выбран: {RECEIVER_MAP.get(rtype, rtype)}\n\n"
+        "📋 <b>Реквизиты получателя в Китае:</b>\n"
+        "- Номер AliPay / WeChat / карты\n- ФИО получателя",
+        parse_mode="HTML"
+    )
+    await callback.answer()
 
 
 @router.message(OrderState.waiting_requisites)
@@ -757,7 +724,7 @@ async def order_requisites(message: Message, state: FSMContext):
     await message.answer(
         "✅ Реквизиты приняты.\n\n📷 <b>Отправьте фото QR-кода магазина</b>\n"
         "(AliPay / WeChat QR для оплаты)\n\n"
-        "Я оплачу перевод по этому QR.\nЕсли QR нет — нажмите «Пропустить».",
+        "Если QR нет — нажмите «Пропустить».",
         reply_markup=get_qr_keyboard(),
         parse_mode="HTML"
     )
@@ -776,8 +743,7 @@ async def skip_qr(callback: CallbackQuery, state: FSMContext):
 
 @router.message(OrderState.waiting_qr, F.photo)
 async def order_qr_photo(message: Message, state: FSMContext):
-    qr_file_id = message.photo[-1].file_id
-    await state.update_data(qr=qr_file_id)
+    await state.update_data(qr=message.photo[-1].file_id)
     await state.set_state(OrderState.waiting_contact)
     await message.answer("✅ QR получен.\n\nОставьте ваш контакт (@username или телефон):")
 
@@ -793,10 +759,11 @@ async def order_qr_text(message: Message, state: FSMContext):
 async def order_contact(message: Message, state: FSMContext):
     data = await state.get_data()
     amount = data["amount_yuan"]
+    receiver_type = data.get("receiver_type", "alipay")
     base_rate = find_rate(amount, "RUB")
     total_rub = amount * base_rate
 
-    from db import add_order, get_user_orders, get_referrer_id, add_referral_bonus
+    from db import add_order, get_user_orders, get_referrer_id, add_referral_bonus, get_user_level
     past_orders = await get_user_orders(message.from_user.id)
     is_new = (len(past_orders) == 0)
 
@@ -805,7 +772,6 @@ async def order_contact(message: Message, state: FSMContext):
     if referrer_id:
         referrer_bonus = REFERRAL_BONUS
         await add_referral_bonus(referrer_id, referrer_bonus)
-        logger.info(f"Начислен бонус {referrer_bonus} ₽ рефереру {referrer_id}")
 
     discount_text = ""
     if is_new:
@@ -815,6 +781,13 @@ async def order_contact(message: Message, state: FSMContext):
     if referrer_bonus > 0:
         total_rub = round(total_rub - referrer_bonus, 2)
         discount_text += f"\n🎁 <b>Бонус за друга: −{referrer_bonus} ₽</b>"
+
+    # Уровень клиента
+    level_info = await get_user_level(message.from_user.id)
+    if level_info['discount'] > 0 and not is_new:
+        lvl_discount = amount * level_info['discount']
+        total_rub = round(total_rub - lvl_discount, 2)
+        discount_text += f"\n{level_info['label']} — скидка <b>{lvl_discount:,.2f} ₽</b>"
 
     usdt_amount = round(total_rub / USDT_RUB_RATE, 2)
     effective_rate = round(total_rub / amount, 2)
@@ -830,57 +803,47 @@ async def order_contact(message: Message, state: FSMContext):
         contact=message.text,
         qr=data.get("qr", ""),
         referrer_id=referrer_id,
+        receiver_type=receiver_type,
     )
 
     await state.clear()
     completed_count = await get_completed_orders_count()
 
+    # Блок оплаты с иконками и кнопками копирования
     pay_block = "━━━━━━━━━━━━━━━━━━━━\n🔐 <b>ОПЛАТА (выберите способ):</b>\n\n"
     if SBP_PHONE:
         pay_block += (
-            f"1️⃣ <b>СБП — рубли, мгновенно:</b>\n"
+            f"1️⃣ <b>🟣 СБП — рубли, мгновенно:</b>\n"
             f"   🏦 Банк: <b>{SBP_BANK}</b>\n"
             f"   📱 Телефон: <code>{SBP_PHONE}</code>\n"
             f"   💳 Сумма: <b>{total_rub:,.2f} ₽</b>\n\n"
         )
     if WALLET_ADDRESS:
         pay_block += (
-            f"2️⃣ <b>USDT (TRC20):</b>\n"
+            f"2️⃣ <b>🟢 USDT (TRC20):</b>\n"
             f"   📍 Адрес: <code>{WALLET_ADDRESS}</code>\n"
             f"   💵 Сумма: <b>{usdt_amount} USDT</b>\n\n"
         )
     if BYBIT_USERNAME:
         pay_block += (
-            f"3️⃣ <b>Bybit P2P — эскроу платформы:</b>\n"
-            f"   🟡 Ваши USDT заморожены Bybit до получения юаней\n"
-            f"   📱 Ник продавца: <b>{BYBIT_USERNAME}</b>\n"
-        )
-        if BYBIT_P2P_LINK:
-            pay_block += f"   🔗 Ссылка: {BYBIT_P2P_LINK}\n"
-        else:
-            pay_block += f"   🔗 Ссылка: https://p2p.bybit.com\n"
-        pay_block += (
-            f"   💵 Сумма: <b>{usdt_amount} USDT</b>\n"
-            f"   ⚡ Комиссия: 0%\n\n"
+            f"3️⃣ <b>🟡 Bybit P2P — эскроу:</b>\n"
+            f"   📱 Ник: <b>{BYBIT_USERNAME}</b>\n"
+            f"   💵 Сумма: <b>{usdt_amount} USDT</b>\n\n"
         )
     if not SBP_PHONE and not WALLET_ADDRESS and not BYBIT_USERNAME:
         pay_block += "⚠️ Способы оплаты не настроены. Свяжитесь с @AmadeoMeder\n\n"
 
-    # Добавляем пометку для крупных сумм
-    large_amount_note = ""
+    large_note = ""
     if amount >= LARGE_AMOUNT_THRESHOLD:
-        large_amount_note = (
-            f"💎 <b>Крупная сумма!</b> Менеджер свяжется с вами\n"
-            f"и согласует <b>индивидуальный курс</b>.\n\n"
-        )
+        large_note = "💎 <b>Крупная сумма!</b> Менеджер согласует индивидуальный курс.\n\n"
 
     result_text = (
         f"✅ <b>Заявка #{order_id} создана!</b>\n\n"
+        f"{RECEIVER_MAP.get(receiver_type, receiver_type)}\n"
         f"💰 К получению: <b>{amount:,.2f} ¥</b>\n"
         f"💳 К оплате: <b>{total_rub:,.2f} ₽</b>\n"
         f"💱 Курс: <code>{effective_rate} ₽/¥</code>{discount_text}\n\n"
-        f"{large_amount_note}"
-        f"{pay_block}"
+        f"{large_note}{pay_block}"
         f"После оплаты нажмите «💳 Я оплатил».\n\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🛡️ <b>ГАРАНТИИ:</b>\n"
@@ -890,31 +853,34 @@ async def order_contact(message: Message, state: FSMContext):
         f"⏱️ Среднее время: 5-15 минут"
     )
 
+    # Кнопки с копированием реквизитов
+    pay_buttons = []
+    if SBP_PHONE:
+        pay_buttons.append([InlineKeyboardButton(text="📋 Скопировать номер СБП", copy_text=CopyTextButton(text=SBP_PHONE))])
+    if WALLET_ADDRESS:
+        pay_buttons.append([InlineKeyboardButton(text="📋 Скопировать USDT-адрес", copy_text=CopyTextButton(text=WALLET_ADDRESS))])
+    pay_buttons.append([InlineKeyboardButton(text="💳 Я оплатил", callback_data=f"paid_{order_id}")])
+    pay_buttons.append([InlineKeyboardButton(text="◀️ В меню", callback_data="menu_back")])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=pay_buttons)
+
     img = get_image("order.png")
-    keyboard = get_payment_keyboard(order_id)
     if img:
         await message.answer_photo(photo=img, caption=result_text, reply_markup=keyboard, parse_mode="HTML")
     else:
         await message.answer(result_text, reply_markup=keyboard, parse_mode="HTML")
 
     admin_keyboard = get_payment_confirm_keyboard(order_id, message.from_user.id)
-    
-    # Пометка для админа о крупной сумме
-    large_admin_note = ""
-    if amount >= LARGE_AMOUNT_THRESHOLD:
-        large_admin_note = "\n💎 <b>КРУПНАЯ СУММА</b> — согласовать индивидуальный курс!"
-    
+    large_admin_note = "\n💎 <b>КРУПНАЯ СУММА</b> — согласовать индивидуальный курс!" if amount >= LARGE_AMOUNT_THRESHOLD else ""
     admin_text = (
         f"🆕 <b>Новая заявка #{order_id}!</b>\n\n"
-        f"👤 <b>От:</b> @{message.from_user.username or 'без username'}{' 🎁НОВЫЙ' if is_new else ''}"
-        f"{' (реферал)' if referrer_id else ''}\n"
+        f"👤 <b>От:</b> @{message.from_user.username or 'без username'}{' 🎁НОВЫЙ' if is_new else ''}\n"
+        f"📋 <b>Получение:</b> {RECEIVER_MAP.get(receiver_type, receiver_type)}\n"
         f"💰 <b>Сумма:</b> {amount:,.2f} ¥\n"
         f"💳 <b>К оплате:</b> {total_rub:,.2f} ₽ ({usdt_amount} USDT)\n"
         f"💱 <b>Курс:</b> {effective_rate} ₽/¥\n\n"
-        f"📋 <b>Реквизиты получателя:</b>\n{data['requisites']}\n\n"
+        f"📋 <b>Реквизиты:</b>\n{data['requisites']}\n\n"
         f"📞 <b>Контакт:</b> {message.text}\n\n"
-        f"📊 <b>Статус:</b> 💳 Ожидает оплаты\n\n"
-        f"{large_admin_note}"
+        f"📊 <b>Статус:</b> 💳 Ожидает оплаты\n{large_admin_note}\n\n"
         f"⏰ <i>{datetime.now().strftime('%d.%m.%Y %H:%M')}</i>"
     )
     qr = data.get("qr", "")
@@ -925,10 +891,11 @@ async def order_contact(message: Message, state: FSMContext):
             logger.error(f"Не удалось отправить QR: {e}")
             await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
     else:
-        if qr and qr.startswith("http"):
-            admin_text += f"\n\n🔗 <b>QR:</b> {qr}"
         await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
-    logger.info(f"Создана заявка #{order_id} (новый={is_new}, реферал={referrer_id}, крупная={amount >= LARGE_AMOUNT_THRESHOLD})")
+
+    # Запускаем таймер истечения
+    asyncio.create_task(expire_order(order_id, message.from_user.id))
+    logger.info(f"Создана заявка #{order_id} (тип={receiver_type}, крупная={amount >= LARGE_AMOUNT_THRESHOLD})")
 
 
 @router.message(Command("my_orders"))
@@ -948,7 +915,7 @@ async def cmd_my_orders(message: Message):
 @router.message(Command("admin_orders"))
 async def cmd_admin_orders(message: Message):
     if not is_admin(message.from_user.id):
-        await message.answer("🔒 Доступ запрещён.")
+        await message.answer("🔒")
         return
     from db import get_all_orders
     orders = await get_all_orders()
@@ -958,17 +925,14 @@ async def cmd_admin_orders(message: Message):
     for o in orders:
         s = STATUS_MAP.get(o['status'], "")
         large_mark = " 💎" if o['amount_yuan'] >= LARGE_AMOUNT_THRESHOLD else ""
-        text = (
-            f"📋 <b>#{o['id']}{large_mark}</b>\n👤 @{o['username']}\n"
-            f"💰 {o['amount_yuan']:,.0f} ¥\n💳 {o['total']:,.0f} ₽\n📊 {s}"
-        )
+        text = f"📋 <b>#{o['id']}{large_mark}</b>\n👤 @{o['username']}\n💰 {o['amount_yuan']:,.0f} ¥\n💳 {o['total']:,.0f} ₽\n📊 {s}"
         await message.answer(text, parse_mode="HTML")
 
 
 @router.message(Command("export"))
 async def cmd_export(message: Message):
     if not is_admin(message.from_user.id):
-        await message.answer("🔒 Доступ запрещён.")
+        await message.answer("🔒")
         return
     from db import export_orders_csv, check_db
     total, done = await check_db()
@@ -976,15 +940,8 @@ async def cmd_export(message: Message):
         await message.answer("📥 Нет заявок для экспорта.")
         return
     csv_data = await export_orders_csv()
-    csv_bytes = csv_data.encode("utf-8")
-    filename = f"chinapay_orders_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
-    file = BufferedInputFile(csv_bytes, filename=filename)
-    await message.answer_document(
-        document=file,
-        caption=f"📥 <b>Экспорт заявок</b>\n\nВсего: {total} | Выполнено: {done}",
-        parse_mode="HTML"
-    )
-    logger.info(f"Админ {message.from_user.id} выгрузил CSV ({total} заявок)")
+    file = BufferedInputFile(csv_data.encode("utf-8"), filename=f"chinapay_{datetime.now().strftime('%Y%m%d_%H%M')}.csv")
+    await message.answer_document(document=file, caption=f"📥 <b>Экспорт</b>\nВсего: {total} | Выполнено: {done}", parse_mode="HTML")
 
 
 # ===== КНОПКИ ОПЛАТЫ =====
@@ -997,6 +954,12 @@ async def cb_paid(callback: CallbackQuery):
     if callback.from_user.id != order['user_id']:
         await callback.answer("Это не ваша заявка", show_alert=True)
         return
+    if order['status'] == 'expired':
+        await callback.answer("Инвойс истёк. Создайте новую заявку.", show_alert=True)
+        return
+    if order['status'] not in ('new', 'pending_payment'):
+        await callback.answer("Заявка уже в обработке.", show_alert=True)
+        return
     await update_order_status(order_id, "pending_payment")
     try:
         if callback.message.caption:
@@ -1006,7 +969,7 @@ async def cb_paid(callback: CallbackQuery):
     except:
         pass
     admin_keyboard = get_payment_confirm_keyboard(order_id, order['user_id'])
-    admin_msg = f"💳 <b>Клиент подтвердил оплату!</b>\n\nЗаявка #{order_id}\n@{order['username']}\nПроверьте СБП/USDT и подтвердите."
+    admin_msg = f"💳 <b>Клиент подтвердил оплату!</b>\n\nЗаявка #{order_id}\n@{order['username']}\nПроверьте и подтвердите."
     qr = order['qr'] if 'qr' in order.keys() else ""
     if qr and not qr.startswith("http"):
         try:
@@ -1016,7 +979,6 @@ async def cb_paid(callback: CallbackQuery):
     else:
         await bot.send_message(ADMIN_ID, admin_msg, reply_markup=admin_keyboard, parse_mode="HTML")
     await callback.answer("Отправлено менеджеру")
-    logger.info(f"Заявка #{order_id} → ожидает проверки оплаты")
 
 
 @router.callback_query(F.data.startswith("confirm_"))
@@ -1041,7 +1003,6 @@ async def cb_confirm(callback: CallbackQuery):
     except:
         pass
     await callback.answer("Подтверждено")
-    logger.info(f"Заявка #{order_id} → оплата получена")
 
 
 # ===== КНОПКИ АДМИНА =====
@@ -1068,7 +1029,6 @@ async def cb_work(callback: CallbackQuery):
     except:
         pass
     await callback.answer("✅ Обновлено")
-    logger.info(f"Заявка #{order_id} → В работе")
 
 
 @router.callback_query(F.data.startswith("done_"))
@@ -1076,20 +1036,18 @@ async def cb_done(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
         await callback.answer("🔒", show_alert=True)
         return
-    from db import update_order_status, get_order, add_referral_bonus
+    from db import update_order_status, get_order, add_referral_bonus, update_user_total
     order_id = int(callback.data.split("_")[1])
     order = await get_order(order_id)
-    print(f"🔧 Админ {callback.from_user.id} нажал 'Выполнена' для заявки #{order_id}")
     await update_order_status(order_id, "done")
+    await update_user_total(order['user_id'])
 
-    # Публичный лог сделки в канал
     total_done = await get_completed_orders_count()
     log_text = (
         f"✅ <b>Сделка #{order_id} завершена!</b>\n\n"
         f"💰 Сумма: <b>{order['amount_yuan']:,.0f} ¥</b>\n"
         f"💳 Оплачено: <b>{order['total']:,.0f} ₽</b>\n"
-        f"⏱️ Выполнено за ~10 минут\n"
-        f"📊 Всего выполнено сделок: <b>{total_done}</b>\n\n"
+        f"📊 Всего выполнено: <b>{total_done}</b>\n\n"
         f"⭐ Клиент, оставьте видео-отзыв: {REVIEW_CHANNEL}"
     )
     try:
@@ -1097,44 +1055,23 @@ async def cb_done(callback: CallbackQuery, state: FSMContext):
     except Exception as e:
         logger.error(f"Не удалось опубликовать лог: {e}")
 
-    # Начисляем бонус рефереру
     referrer_id = order['referrer_id'] if 'referrer_id' in order.keys() else None
     if referrer_id:
         await add_referral_bonus(referrer_id, REFERRAL_BONUS)
         try:
-            await bot.send_message(
-                referrer_id,
-                f"🎁 <b>Бонус {REFERRAL_BONUS} ₽ начислен!</b>\n\n"
-                f"Ваш друг завершил сделку #{order_id}.\n"
-                f"Бонус будет применён как скидка на следующий перевод.",
-                parse_mode="HTML"
-            )
+            await bot.send_message(referrer_id, f"🎁 <b>Бонус {REFERRAL_BONUS} ₽ начислен!</b>\nДруг завершил сделку #{order_id}.", parse_mode="HTML")
         except:
             pass
 
     kb = get_order_actions(order_id, order['user_id'])
     try:
         if callback.message.caption:
-            await callback.message.edit_caption(
-                caption=callback.message.caption + "\n\n✅ Статус: Выполнена",
-                reply_markup=kb,
-                parse_mode="HTML"
-            )
+            await callback.message.edit_caption(caption=callback.message.caption + "\n\n✅ Статус: Выполнена", reply_markup=kb, parse_mode="HTML")
         else:
-            await callback.message.edit_text(
-                callback.message.text + "\n\n✅ Статус: Выполнена",
-                reply_markup=kb,
-                parse_mode="HTML"
-            )
-        print(f"✅ Сообщение обновлено для заявки #{order_id}")
-    except Exception as e:
-        print(f"❌ Ошибка обновления сообщения: {e}")
-        try:
-            await callback.message.answer("✅ Заявка выполнена!", reply_markup=kb)
-        except:
-            pass
+            await callback.message.edit_text(callback.message.text + "\n\n✅ Статус: Выполнена", reply_markup=kb, parse_mode="HTML")
+    except:
+        pass
 
-    # Запрашиваем чек у админа (клиенту ещё ничего не отправляем!)
     await state.set_state(AdminState.waiting_receipt)
     await state.update_data(receipt_order_id=order_id, receipt_user_id=order['user_id'])
     receipt_keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -1142,24 +1079,17 @@ async def cb_done(callback: CallbackQuery, state: FSMContext):
     ])
     await callback.message.answer(
         f"📄 <b>Отправьте чек об оплате для заявки #{order_id}</b>\n\n"
-        f"После получения чека бот автоматически отправит клиенту уведомление о выполнении + чек.\n"
-        f"Если чека нет — нажмите «Пропустить».",
+        f"После получения чека бот отправит клиенту уведомление + чек.\nЕсли чека нет — нажмите «Пропустить».",
         reply_markup=receipt_keyboard,
         parse_mode="HTML"
     )
-
     await callback.answer("✅ Обновлено")
-    logger.info(f"Заявка #{order_id} → Выполнена (ждём чек)")
 
 
 @router.callback_query(AdminState.waiting_receipt, F.data == "skip_receipt")
 async def skip_receipt(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
-    order_id = data.get('receipt_order_id')
-    user_id = data.get('receipt_user_id')
-    
-    await send_completion_notification(user_id, order_id, None)
-    
+    await send_completion_notification(data.get('receipt_user_id'), data.get('receipt_order_id'), None)
     await state.clear()
     await callback.message.edit_text("⏭️ Чек пропущен. Клиент уведомлён о выполнении.")
     await callback.answer()
@@ -1170,12 +1100,9 @@ async def admin_receipt_photo(message: Message, state: FSMContext):
     data = await state.get_data()
     order_id = data.get('receipt_order_id')
     user_id = data.get('receipt_user_id')
-    receipt_file_id = message.photo[-1].file_id
-    
-    await send_completion_notification(user_id, order_id, receipt_file_id)
-    
+    await send_completion_notification(user_id, order_id, message.photo[-1].file_id)
     await state.clear()
-    await message.answer(f"✅ Чек отправлен клиенту заявки #{order_id} вместе с уведомлением о выполнении.")
+    await message.answer(f"✅ Чек отправлен клиенту заявки #{order_id}.")
 
 
 @router.message(AdminState.waiting_receipt, F.text)
@@ -1183,11 +1110,9 @@ async def admin_receipt_text(message: Message, state: FSMContext):
     data = await state.get_data()
     order_id = data.get('receipt_order_id')
     user_id = data.get('receipt_user_id')
-    
     await send_completion_notification(user_id, order_id, None, receipt_text=message.text)
-    
     await state.clear()
-    await message.answer(f"✅ Чек отправлен клиенту заявки #{order_id} вместе с уведомлением о выполнении.")
+    await message.answer(f"✅ Чек отправлен клиенту заявки #{order_id}.")
 
 
 @router.callback_query(F.data.startswith("cancel_"))
@@ -1212,7 +1137,6 @@ async def cb_cancel(callback: CallbackQuery):
     except:
         pass
     await callback.answer("✅ Обновлено")
-    logger.info(f"Заявка #{order_id} → Отменена")
 
 
 # ===== АДМИН-КОМАНДЫ =====
@@ -1223,7 +1147,6 @@ async def cmd_set_rate(message: Message, state: FSMContext):
         await message.answer("🔒")
         return
     await state.set_state(AdminState.waiting_new_rate)
-    await message.answer("⚙️ <b>Курс RUB</b>\n\nФормат:\n<code>500:12.9, 1000:12.85, 3000:12.8, 10000:12.75, 30000:12.7</code>\n\n💎 От 30 000¥ — индивидуальный курс", parse_mode="HTML")
     await message.answer("⚙️ <b>Курс RUB</b>\n\nФормат:\n<code>500:12.9, 1000:12.85, 3000:12.8, 10000:12.75, 30000:12.7</code>", parse_mode="HTML")
 
 
@@ -1247,7 +1170,7 @@ async def cmd_status(message: Message):
     if not is_admin(message.from_user.id):
         await message.answer("🔒")
         return
-    await message.answer(f"📊 RUB: {RATES['RUB']}\n\n💵 USDT: {RATES['USDT']}\n\n💎 От 30 000¥ — индивидуальный курс")
+    await message.answer(f"📊 RUB: {RATES['RUB']}\n\n💵 USDT: {RATES['USDT']}")
 
 
 @router.message(Command("stats"))
@@ -1262,14 +1185,12 @@ async def cmd_stats(message: Message):
         return
     total_sum = sum(o['amount_yuan'] for o in orders)
     total_rub = sum(o['total'] for o in orders)
-    new_count = sum(1 for o in orders if o['status'] == 'new')
     done_count = sum(1 for o in orders if o['status'] == 'done')
     large_count = sum(1 for o in orders if o['amount_yuan'] >= LARGE_AMOUNT_THRESHOLD)
     text = (
         "📊 <b>СТАТИСТИКА</b>\n\n"
-        f"📋 Всего: <b>{len(orders)}</b>\n🆕 Новых: <b>{new_count}</b>\n"
-        f"✅ Выполнено: <b>{done_count}</b>\n💎 Крупных (от 30к¥): <b>{large_count}</b>\n\n"
-        f"💰 Оборот: {total_sum:,.0f} ¥ / {total_rub:,.0f} ₽"
+        f"📋 Всего: <b>{len(orders)}</b>\n✅ Выполнено: <b>{done_count}</b>\n"
+        f"💎 Крупных (от 30к¥): <b>{large_count}</b>\n\n💰 Оборот: {total_sum:,.0f} ¥ / {total_rub:,.0f} ₽"
     )
     await message.answer(text, parse_mode="HTML")
 
@@ -1281,23 +1202,31 @@ async def cmd_help(message: Message, state: FSMContext):
         "❓ <b>ПОМОЩЬ</b>\n\n"
         "🇨🇳 <b>ChinaPay</b> — переводы в Китай\n\n"
         "📋 <b>Команды:</b>\n"
-        "/calc — курс\n/order — заявка\n/my_orders — мои заявки\n/ref — пригласить друга\n/reviews — отзывы\n/help — справка\n\n"
-        "💰 Минимум: 500 ¥\n⏱️ Время: 5-15 мин\n🕐 Работаем: <b>24/7</b>\n"
-        "💳 Оплата: <b>СБП</b> / <b>USDT</b> / <b>Bybit P2P</b>\n🎁 Первым — скидка 5 коп\n\n"
-        "💎 <b>Крупные суммы (от 30 000¥):</b>\n"
-        "Индивидуальный курс — напишите @AmadeoMeder\n\n"
-        "🛡️ <b>Гарант:</b> деньги заморожены до подтверждения получения юаней\n\n"
-        f"⭐ Отзывы: {REVIEW_CHANNEL}\n"
+        "/calc — курс\n/order — заявка\n/my_orders — мои заявки\n/level — мой уровень\n/ref — пригласить друга\n/reviews — отзывы\n/help — справка\n\n"
+        "💰 Минимум: 500 ¥\n🕐 Работаем: <b>24/7</b>\n"
+        "💳 Оплата: <b>🟣 СБП</b> / <b>🟢 USDT</b> / <b>🟡 Bybit P2P</b>\n\n"
+        "⭐ <b>Уровни:</b>\n🥉 Bronze / 🥈 Silver / 🥇 Gold / 💎 Platinum\n\n"
         f"📞 Поддержка: @AmadeoMeder"
     )
     if LEGAL_STATUS:
-        text += f"\n\n⚖️ <b>Юридическая информация:</b>\n"
-        text += f"   {LEGAL_STATUS}\n"
+        text += f"\n\n⚖️ <b>Юридическая информация:</b>\n   {LEGAL_STATUS}\n"
         if LEGAL_INN:
             text += f"   ИНН: <code>{LEGAL_INN}</code>\n"
-        if OFFER_LINK:
-            text += f"   📄 Договор оферты: {OFFER_LINK}\n"
     await message.answer(text, reply_markup=get_client_menu(), parse_mode="HTML")
+
+
+@router.message(Command("level"))
+async def cmd_level(message: Message):
+    from db import get_user_level
+    info = await get_user_level(message.from_user.id)
+    progress = f"До следующего уровня: <b>{info['next'] - info['total']:,.0f} ¥</b>" if info['next'] else "🏆 Максимальный уровень!"
+    text = (
+        "⭐ <b>ВАШ УРОВЕНЬ</b>\n\n"
+        f"{info['label']}\n\n"
+        f"💰 Переведено: <b>{info['total']:,.0f} ¥</b>\n"
+        f"🎁 Скидка: <b>{info['discount']:.2f} ₽/¥</b>\n\n{progress}"
+    )
+    await message.answer(text, parse_mode="HTML")
 
 
 async def post_rates_to_channel():
@@ -1310,7 +1239,7 @@ async def post_rates_to_channel():
     text += "\n💵 <b>USDT → Юани:</b>\n"
     for t, r in sorted(RATES["USDT"].items()):
         text += f"  от {t:,}¥ — {r} ¥/USDT\n"
-    text += "\n💎 <b>От 30 000¥</b> — индивидуальный курс, напишите @AmadeoMeder"
+    text += "\n💎 От 30 000¥ — индивидуальный курс: @AmadeoMeder"
     try:
         await bot.send_message(CHANNEL_ID, text, parse_mode="HTML")
     except Exception as e:
