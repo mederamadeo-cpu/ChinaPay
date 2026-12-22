@@ -49,14 +49,6 @@ async def init_db():
                     updated_at TEXT
                 )
             """)
-            await cur.execute("""
-                CREATE TABLE IF NOT EXISTS rate_history (
-                    id SERIAL PRIMARY KEY,
-                    rub_rate DOUBLE PRECISION,
-                    usdt_rate DOUBLE PRECISION,
-                    created_at TEXT
-                )
-            """)
             try:
                 await cur.execute("ALTER TABLE orders ADD COLUMN receiver_type TEXT DEFAULT 'alipay'")
             except Exception:
@@ -280,25 +272,6 @@ async def search_orders(query):
             (f"%{q_lower}%", f"%{q_lower}%", f"%{q_lower}%")
         )
         return await cur.fetchall()
-
-
-# ===== ИСТОРИЯ КУРСОВ =====
-
-async def save_rate_snapshot(rub_rate, usdt_rate):
-    async with pool.cursor() as cur:
-        await cur.execute(
-            "INSERT INTO rate_history (rub_rate, usdt_rate, created_at) VALUES (%s, %s, %s)",
-            (rub_rate, usdt_rate, datetime.now().isoformat())
-        )
-
-
-async def get_rate_history(limit=24):
-    async with pool.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            "SELECT * FROM rate_history ORDER BY id DESC LIMIT %s", (limit,)
-        )
-        rows = await cur.fetchall()
-    return list(reversed(rows))
 
 
 # ===== ЭКСПОРТ =====
