@@ -217,66 +217,66 @@ async def add_referral_bonus(referrer_id, amount):
 # ===== ПОИСК ЗАЯВОК =====
 
 async def search_orders(query):
-    """Поиск заявок по username, контакту, сумме или ID"""
-    query = query.strip().lower()
-    
-    # Поиск по ID заявки (#123 или просто 123)
+    """Поиск заявок по ID, сумме (¥/₽), username, контакту"""
+    query = query.strip()
+    q_lower = query.lower()
+    results = {}  # дедупликация по id
+
+    # 1. Точный поиск по ID (#14)
     if query.startswith('#'):
-        order_id = query.lstrip('#')
         try:
-            order = await get_order(int(order_id))
-            return [order] if order else []
+            order = await get_order(int(query.lstrip('#')))
+            if order:
+                results[order['id']] = order
         except:
-            return []
-    
-    # Если запрос — число, ищем и по ID, и по сумме
+            pass
+        return list(results.values())
+
+    # 2. Число → ищем по ID + сумме¥ + сумме₽ + контакту + username
     if query.isdigit():
         num = int(query)
-        results = []
-        
-        # Поиск по ID
+        # по ID
         try:
             order = await get_order(num)
             if order:
-                results.append(order)
+                results[order['id']] = order
         except:
             pass
-        
-        # Поиск по сумме в юанях
+        # по сумме в юанях
         async with pool.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 "SELECT * FROM orders WHERE amount_yuan = %s ORDER BY id DESC LIMIT 20",
-                (num,)
+                (float(num),)
             )
-            rows = await cur.fetchall()
-            for row in rows:
-                # Проверяем, нет ли уже этой заявки в results
-                if not any(r['id'] == row['id'] for r in results):
-                    results.append(row)
-        
-        # Поиск по сумме в рублях (total)
+            for row in await cur.fetchall():
+                results[row['id']] = row
+        # по сумме в рублях
         async with pool.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 "SELECT * FROM orders WHERE total = %s ORDER BY id DESC LIMIT 20",
                 (float(num),)
             )
-            rows = await cur.fetchall()
-            for row in rows:
-                if not any(r['id'] == row['id'] for r in results):
-                    results.append(row)
-        
-        return results
-    
-    # Поиск по тексту (username, контакт, реквизиты)
+            for row in await cur.fetchall():
+                results[row['id']] = row
+        # по контакту и username (для номеров телефонов!)
+        async with pool.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT * FROM orders WHERE contact LIKE %s OR LOWER(username) LIKE %s ORDER BY id DESC LIMIT 20",
+                (f"%{query}%", f"%{q_lower}%")
+            )
+            for row in await cur.fetchall():
+                results[row['id']] = row
+        return list(results.values())
+
+    # 3. Текст → username, контакт, реквизиты
     async with pool.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             """SELECT * FROM orders 
                WHERE LOWER(username) LIKE %s 
                   OR LOWER(contact) LIKE %s 
                   OR LOWER(requisites) LIKE %s
-               ORDER BY id DESC
-               LIMIT 20""",
-            (f"%{query}%", f"%{query}%", f"%{query}%")
+               ORDER BY id DESC LIMIT 20""",
+            (f"%{q_lower}%", f"%{q_lower}%", f"%{q_lower}%")
         )
         return await cur.fetchall()
 
