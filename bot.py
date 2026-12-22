@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message, CallbackQuery, FSInputFile, BufferedInputFile, CopyTextButton
+from aiogram.types import Message, CallbackQuery, FSInputFile, BufferedInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -782,7 +782,6 @@ async def order_contact(message: Message, state: FSMContext):
         total_rub = round(total_rub - referrer_bonus, 2)
         discount_text += f"\n🎁 <b>Бонус за друга: −{referrer_bonus} ₽</b>"
 
-    # Уровень клиента
     level_info = await get_user_level(message.from_user.id)
     if level_info['discount'] > 0 and not is_new:
         lvl_discount = amount * level_info['discount']
@@ -809,7 +808,6 @@ async def order_contact(message: Message, state: FSMContext):
     await state.clear()
     completed_count = await get_completed_orders_count()
 
-    # Блок оплаты с иконками и кнопками копирования
     pay_block = "━━━━━━━━━━━━━━━━━━━━\n🔐 <b>ОПЛАТА (выберите способ):</b>\n\n"
     if SBP_PHONE:
         pay_block += (
@@ -845,6 +843,7 @@ async def order_contact(message: Message, state: FSMContext):
         f"💱 Курс: <code>{effective_rate} ₽/¥</code>{discount_text}\n\n"
         f"{large_note}{pay_block}"
         f"После оплаты нажмите «💳 Я оплатил».\n\n"
+        f"⏱️ Инвойс действителен: <b>{ORDER_EXPIRE_MINUTES} минут</b>\n\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🛡️ <b>ГАРАНТИИ:</b>\n"
         f"✅ Выполнено сделок: <b>{completed_count}</b>\n"
@@ -853,16 +852,7 @@ async def order_contact(message: Message, state: FSMContext):
         f"⏱️ Среднее время: 5-15 минут"
     )
 
-    # Кнопки с копированием реквизитов
-    pay_buttons = []
-    if SBP_PHONE:
-        pay_buttons.append([InlineKeyboardButton(text="📋 Скопировать номер СБП", copy_text=CopyTextButton(text=SBP_PHONE))])
-    if WALLET_ADDRESS:
-        pay_buttons.append([InlineKeyboardButton(text="📋 Скопировать USDT-адрес", copy_text=CopyTextButton(text=WALLET_ADDRESS))])
-    pay_buttons.append([InlineKeyboardButton(text="💳 Я оплатил", callback_data=f"paid_{order_id}")])
-    pay_buttons.append([InlineKeyboardButton(text="◀️ В меню", callback_data="menu_back")])
-    keyboard = InlineKeyboardMarkup(inline_keyboard=pay_buttons)
-
+    keyboard = get_payment_keyboard(order_id)
     img = get_image("order.png")
     if img:
         await message.answer_photo(photo=img, caption=result_text, reply_markup=keyboard, parse_mode="HTML")
@@ -893,7 +883,6 @@ async def order_contact(message: Message, state: FSMContext):
     else:
         await bot.send_message(ADMIN_ID, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
 
-    # Запускаем таймер истечения
     asyncio.create_task(expire_order(order_id, message.from_user.id))
     logger.info(f"Создана заявка #{order_id} (тип={receiver_type}, крупная={amount >= LARGE_AMOUNT_THRESHOLD})")
 
