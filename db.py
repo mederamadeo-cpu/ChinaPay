@@ -212,7 +212,8 @@ async def add_referral_bonus(referrer_id, amount):
             "UPDATE referrals SET bonus_rub = bonus_rub + %s WHERE referrer_id = %s",
             (amount, referrer_id)
         )
-        
+
+
 # ===== ПОИСК ЗАЯВОК =====
 
 async def search_orders(query):
@@ -240,6 +241,7 @@ async def search_orders(query):
             (f"%{query}%", f"%{query}%", f"%{query}%")
         )
         return await cur.fetchall()
+
 
 # ===== ЭКСПОРТ =====
 
