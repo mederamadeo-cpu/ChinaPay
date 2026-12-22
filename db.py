@@ -212,7 +212,34 @@ async def add_referral_bonus(referrer_id, amount):
             "UPDATE referrals SET bonus_rub = bonus_rub + %s WHERE referrer_id = %s",
             (amount, referrer_id)
         )
+        
+# ===== ПОИСК ЗАЯВОК =====
 
+async def search_orders(query):
+    """Поиск заявок по username, контакту, сумме или ID"""
+    query = query.strip().lower()
+    
+    # Поиск по ID заявки (#123 или просто 123)
+    if query.startswith('#') or query.isdigit():
+        order_id = query.lstrip('#')
+        try:
+            order = await get_order(int(order_id))
+            return [order] if order else []
+        except:
+            return []
+    
+    # Поиск по тексту (username, контакт, реквизиты)
+    async with pool.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            """SELECT * FROM orders 
+               WHERE LOWER(username) LIKE %s 
+                  OR LOWER(contact) LIKE %s 
+                  OR LOWER(requisites) LIKE %s
+               ORDER BY id DESC
+               LIMIT 20""",
+            (f"%{query}%", f"%{query}%", f"%{query}%")
+        )
+        return await cur.fetchall()
 
 # ===== ЭКСПОРТ =====
 
