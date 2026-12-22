@@ -10,49 +10,66 @@ pool = None
 async def init_db():
     global pool
     if not DATABASE_URL:
-        raise Exception("❌ DATABASE_URL не задан! Добавьте переменную в Railway.")
-    pool = await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True)
-    async with pool.cursor() as cur:
-        await cur.execute("""
-            CREATE TABLE IF NOT EXISTS orders (
-                id SERIAL PRIMARY KEY,
-                user_id BIGINT,
-                username TEXT,
-                amount_yuan DOUBLE PRECISION,
-                currency TEXT,
-                rate DOUBLE PRECISION,
-                total DOUBLE PRECISION,
-                requisites TEXT,
-                contact TEXT,
-                qr TEXT,
-                status TEXT DEFAULT 'new',
-                created_at TEXT,
-                referrer_id BIGINT
-            )
-        """)
-        await cur.execute("""
-            CREATE TABLE IF NOT EXISTS referrals (
-                id SERIAL PRIMARY KEY,
-                referrer_id BIGINT,
-                referred_id BIGINT,
-                bonus_rub DOUBLE PRECISION DEFAULT 0,
-                created_at TEXT
-            )
-        """)
-    print("✅ База данных PostgreSQL готова")
+        raise Exception("❌ DATABASE_URL не задан в Railway Variables!")
+    try:
+        pool = await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True)
+        async with pool.cursor() as cur:
+            await cur.execute("""
+                CREATE TABLE IF NOT EXISTS orders (
+                    id SERIAL PRIMARY KEY,
+                    user_id BIGINT,
+                    username TEXT,
+                    amount_yuan DOUBLE PRECISION,
+                    currency TEXT,
+                    rate DOUBLE PRECISION,
+                    total DOUBLE PRECISION,
+                    requisites TEXT,
+                    contact TEXT,
+                    qr TEXT,
+                    status TEXT DEFAULT 'new',
+                    created_at TEXT,
+                    referrer_id BIGINT,
+                    receiver_type TEXT DEFAULT 'alipay'
+                )
+            """)
+            await cur.execute("""
+                CREATE TABLE IF NOT EXISTS referrals (
+                    id SERIAL PRIMARY KEY,
+                    referrer_id BIGINT,
+                    referred_id BIGINT,
+                    bonus_rub DOUBLE PRECISION DEFAULT 0,
+                    created_at TEXT
+                )
+            """)
+            await cur.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id BIGINT PRIMARY KEY,
+                    total_yuan DOUBLE PRECISION DEFAULT 0,
+                    level TEXT DEFAULT 'bronze',
+                    updated_at TEXT
+                )
+            """)
+            try:
+                await cur.execute("ALTER TABLE orders ADD COLUMN receiver_type TEXT DEFAULT 'alipay'")
+            except Exception:
+                pass
+        print("✅ База данных PostgreSQL готова")
+    except Exception as e:
+        print(f"❌ Ошибка подключения к БД: {e}")
+        raise
 
 
 async def add_order(user_id, username, amount_yuan, currency, rate, total,
-                    requisites, contact, qr="", referrer_id=None):
+                    requisites, contact, qr="", referrer_id=None, receiver_type="alipay"):
     async with pool.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             """INSERT INTO orders
                (user_id, username, amount_yuan, currency, rate, total,
-                requisites, contact, qr, status, created_at, referrer_id)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'new', %s, %s)
+                requisites, contact, qr, status, created_at, referrer_id, receiver_type)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'new', %s, %s, %s)
                RETURNING id""",
             (user_id, username, amount_yuan, currency, rate, total,
-             requisites, contact, qr, datetime.now().isoformat(), referrer_id)
+             requisites, contact, qr, datetime.now().isoformat(), referrer_id, receiver_type)
         )
         row = await cur.fetchone()
         return row['id']
@@ -82,6 +99,55 @@ async def update_order_status(order_id, status):
     async with pool.cursor() as cur:
         await cur.execute("UPDATE orders SET status = %s WHERE id = %s", (status, order_id))
         print(f"✅ Статус заявки #{order_id} изменён на: {status}")
+
+
+# ===== УРОВНИ КЛИЕНТОВ =====
+
+LEVELS = {
+    "bronze": {"min": 0, "discount": 0.0, "label": "🥉 Bronze", "next": 50000},
+    "silver": {"min": 50000, "discount": 0.05, "label": "🥈 Silver", "next": 200000},
+    "gold": {"min": 200000, "discount": 0.10, "label": "🥇 Gold", "next": 500000},
+    "platinum": {"min": 500000, "discount": 0.15, "label": "💎 Platinum", "next": None},
+}
+
+
+def calc_level(total_yuan):
+    if total_yuan >= LEVELS["platinum"]["min"]:
+        return "platinum"
+    if total_yuan >= LEVELS["gold"]["min"]:
+        return "gold"
+    if total_yuan >= LEVELS["silver"]["min"]:
+        return "silver"
+    return "bronze"
+
+
+async def get_user_total(user_id):
+    async with pool.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT COALESCE(SUM(amount_yuan),0) as total FROM orders WHERE user_id = %s AND status = 'done'",
+            (user_id,)
+        )
+        row = await cur.fetchone()
+        return row['total'] if row else 0
+
+
+async def get_user_level(user_id):
+    total = await get_user_total(user_id)
+    level = calc_level(total)
+    return {"total": total, "level": level, **LEVELS[level]}
+
+
+async def update_user_total(user_id):
+    total = await get_user_total(user_id)
+    level = calc_level(total)
+    async with pool.cursor() as cur:
+        await cur.execute(
+            """INSERT INTO users (user_id, total_yuan, level, updated_at)
+               VALUES (%s, %s, %s, %s)
+               ON CONFLICT (user_id) DO UPDATE SET total_yuan=%s, level=%s, updated_at=%s""",
+            (user_id, total, level, datetime.now().isoformat(), total, level, datetime.now().isoformat())
+        )
+    return {"total": total, "level": level}
 
 
 # ===== ЗАЩИТА ОТ СПАМА =====
@@ -154,9 +220,9 @@ async def export_orders_csv():
     async with pool.cursor(row_factory=dict_row) as cur:
         await cur.execute("SELECT * FROM orders ORDER BY id DESC")
         rows = await cur.fetchall()
-    lines = ["id,user_id,username,amount_yuan,currency,rate,total,requisites,contact,status,created_at"]
+    lines = ["id,user_id,username,amount_yuan,currency,rate,total,requisites,contact,status,receiver_type,created_at"]
     for r in rows:
-        lines.append(f"{r['id']},{r['user_id']},{r['username']},{r['amount_yuan']},{r['currency']},{r['rate']},{r['total']},\"{r['requisites']}\",\"{r['contact']}\",{r['status']},{r['created_at']}")
+        lines.append(f"{r['id']},{r['user_id']},{r['username']},{r['amount_yuan']},{r['currency']},{r['rate']},{r['total']},\"{r['requisites']}\",\"{r['contact']}\",{r['status']},{r['receiver_type']},{r['created_at']}")
     return "\n".join(lines)
 
 
