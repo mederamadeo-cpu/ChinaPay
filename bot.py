@@ -918,7 +918,7 @@ async def cmd_admin_orders(message: Message):
         await message.answer(text, parse_mode="HTML")
 
 
-@router.message(Command("export"))
+ @router.message(Command("export"))
 async def cmd_export(message: Message):
     if not is_admin(message.from_user.id):
         await message.answer("🔒")
@@ -932,6 +932,48 @@ async def cmd_export(message: Message):
     file = BufferedInputFile(csv_data.encode("utf-8"), filename=f"chinapay_{datetime.now().strftime('%Y%m%d_%H%M')}.csv")
     await message.answer_document(document=file, caption=f"📥 <b>Экспорт</b>\nВсего: {total} | Выполнено: {done}", parse_mode="HTML")
 
+@router.message(Command("find"))
+async def cmd_find(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("🔒 Доступ запрещён.")
+        return
+    
+    # Получаем поисковый запрос (всё после /find)
+    query = message.text.replace("/find", "").strip()
+    
+    if not query:
+        await message.answer(
+            "🔍 <b>Поиск заявок</b>\n\n"
+            "Используйте:\n"
+            "/find @username\n"
+            "/find 89012345678\n"
+            "/find 50000\n"
+            "/find #123\n\n"
+            "Найдёт заявки по username, контакту, сумме или ID.",
+            parse_mode="HTML"
+        )
+        return
+    
+    from db import search_orders
+    results = await search_orders(query)
+    
+    if not results:
+        await message.answer(f"❌ Ничего не найдено по запросу: <b>{query}</b>", parse_mode="HTML")
+        return
+    
+    text = f"🔍 <b>Найдено: {len(results)} заявок</b>\n\n"
+    for o in results:
+        s = STATUS_MAP.get(o['status'], "")
+        large_mark = " 💎" if o['amount_yuan'] >= LARGE_AMOUNT_THRESHOLD else ""
+        text += (
+            f"📋 <b>#{o['id']}{large_mark}</b> {s}\n"
+            f"👤 @{o['username']}\n"
+            f"💰 {o['amount_yuan']:,.0f} ¥ | 💳 {o['total']:,.0f} ₽\n"
+            f"📞 {o['contact']}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+        )
+    
+    await message.answer(text, parse_mode="HTML")
 
 # ===== КНОПКИ ОПЛАТЫ =====
 
