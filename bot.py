@@ -194,6 +194,61 @@ async def get_completed_orders_count():
     return done
 
 
+# ===== ФУНКЦИЯ ОТПРАВКИ УВЕДОМЛЕНИЯ КЛИЕНТУ С ЧЕКОМ =====
+
+async def send_completion_notification(user_id, order_id, receipt_file_id=None, receipt_text=None):
+    """Отправляет клиенту уведомление о выполнении + чек (если есть)"""
+    from db import get_order
+    
+    order = await get_order(order_id)
+    
+    review_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📹 Оставить видео-отзыв", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
+        [InlineKeyboardButton(text="⭐ Написать текстовый отзыв", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
+    ])
+    
+    notification_text = (
+        f"✅ <b>Заявка #{order_id} выполнена!</b>\n\n"
+        f"💰 Сумма: <b>{order['amount_yuan']:,.0f} ¥</b>\n"
+        f"💳 Оплачено: <b>{order['total']:,.0f} ₽</b>\n"
+        f"💱 Курс: <code>{order['rate']} ₽/¥</code>\n\n"
+    )
+    
+    if receipt_text:
+        notification_text += (
+            f"📄 <b>Чек об оплате:</b>\n"
+            f"{receipt_text}\n\n"
+        )
+    
+    notification_text += (
+        f"📹 <b>Пожалуйста, запишите короткий видео-отзыв:</b>\n"
+        f"1. Откройте экран получения юаней (AliPay/WeChat)\n"
+        f"2. Запишите видео 10-15 секунд\n"
+        f"3. Отправьте в канал: {REVIEW_CHANNEL}\n\n"
+        f"Ваш отзыв поможет другим клиентам решиться на перевод! 💪\n\n"
+        f"Спасибо за доверие! 🙏"
+    )
+    
+    try:
+        if receipt_file_id:
+            await bot.send_photo(
+                user_id,
+                photo=receipt_file_id,
+                caption=notification_text,
+                reply_markup=review_keyboard,
+                parse_mode="HTML"
+            )
+        else:
+            await bot.send_message(
+                user_id,
+                notification_text,
+                reply_markup=review_keyboard,
+                parse_mode="HTML"
+            )
+    except Exception as e:
+        logger.error(f"Ошибка отправки уведомления клиенту: {e}")
+
+
 # ===== /start =====
 
 @router.message(CommandStart(deep_link=True))
@@ -1036,34 +1091,7 @@ async def cb_done(callback: CallbackQuery, state: FSMContext):
         except:
             pass
 
-    # Уведомление клиента о выполнении
-    review_keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📹 Оставить видео-отзыв", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
-        [InlineKeyboardButton(text="⭐ Написать текстовый отзыв", url=f"https://t.me/{REVIEW_CHANNEL.replace('@','')}")],
-    ])
-    review_text = (
-        f"✅ <b>Заявка #{order_id} выполнена!</b>\n\n"
-        f"💰 Сумма: <b>{order['amount_yuan']:,.0f} ¥</b>\n"
-        f"💳 Оплачено: <b>{order['total']:,.0f} ₽</b>\n"
-        f"💱 Курс: <code>{order['rate']} ₽/¥</code>\n\n"
-        f"📹 <b>Пожалуйста, запишите короткий видео-отзыв:</b>\n"
-        f"1. Откройте экран получения юаней (AliPay/WeChat)\n"
-        f"2. Запишите видео 10-15 секунд\n"
-        f"3. Отправьте в канал: {REVIEW_CHANNEL}\n\n"
-        f"Ваш отзыв поможет другим клиентам решиться на перевод! 💪\n\n"
-        f"Спасибо за доверие! 🙏"
-    )
-    try:
-        await bot.send_message(
-            order['user_id'],
-            review_text,
-            reply_markup=review_keyboard,
-            parse_mode="HTML"
-        )
-    except Exception as e:
-        logger.error(f"Ошибка уведомления о отзыве: {e}")
-
-    # Запрашиваем чек у админа
+    # Запрашиваем чек у админа (клиенту ещё ничего не отправляем!)
     await state.set_state(AdminState.waiting_receipt)
     await state.update_data(receipt_order_id=order_id, receipt_user_id=order['user_id'])
     receipt_keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -1071,20 +1099,26 @@ async def cb_done(callback: CallbackQuery, state: FSMContext):
     ])
     await callback.message.answer(
         f"📄 <b>Отправьте чек об оплате для заявки #{order_id}</b>\n\n"
-        f"Чек будет автоматически отправлен клиенту.\n"
+        f"После получения чека бот автоматически отправит клиенту уведомление о выполнении + чек.\n"
         f"Если чека нет — нажмите «Пропустить».",
         reply_markup=receipt_keyboard,
         parse_mode="HTML"
     )
 
     await callback.answer("✅ Обновлено")
-    logger.info(f"Заявка #{order_id} → Выполнена")
+    logger.info(f"Заявка #{order_id} → Выполнена (ждём чек)")
 
 
 @router.callback_query(AdminState.waiting_receipt, F.data == "skip_receipt")
 async def skip_receipt(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    order_id = data.get('receipt_order_id')
+    user_id = data.get('receipt_user_id')
+    
+    await send_completion_notification(user_id, order_id, None)
+    
     await state.clear()
-    await callback.message.edit_text("⏭️ Чек пропущен.")
+    await callback.message.edit_text("⏭️ Чек пропущен. Клиент уведомлён о выполнении.")
     await callback.answer()
 
 
@@ -1094,24 +1128,11 @@ async def admin_receipt_photo(message: Message, state: FSMContext):
     order_id = data.get('receipt_order_id')
     user_id = data.get('receipt_user_id')
     receipt_file_id = message.photo[-1].file_id
-
-    receipt_text = (
-        f"📄 <b>Чек об оплате заявки #{order_id}</b>\n\n"
-        f"Перевод выполнен успешно.\n"
-        f"Спасибо за использование ChinaPay! 🙏"
-    )
-    try:
-        await bot.send_photo(
-            user_id,
-            photo=receipt_file_id,
-            caption=receipt_text,
-            parse_mode="HTML"
-        )
-        await message.answer(f"✅ Чек отправлен клиенту заявки #{order_id}")
-    except Exception as e:
-        await message.answer(f"❌ Ошибка отправки чека: {e}")
-
+    
+    await send_completion_notification(user_id, order_id, receipt_file_id)
+    
     await state.clear()
+    await message.answer(f"✅ Чек отправлен клиенту заявки #{order_id} вместе с уведомлением о выполнении.")
 
 
 @router.message(AdminState.waiting_receipt, F.text)
@@ -1119,20 +1140,11 @@ async def admin_receipt_text(message: Message, state: FSMContext):
     data = await state.get_data()
     order_id = data.get('receipt_order_id')
     user_id = data.get('receipt_user_id')
-
-    receipt_text = (
-        f"📄 <b>Чек об оплате заявки #{order_id}</b>\n\n"
-        f"{message.text}\n\n"
-        f"Перевод выполнен успешно.\n"
-        f"Спасибо за использование ChinaPay! 🙏"
-    )
-    try:
-        await bot.send_message(user_id, receipt_text, parse_mode="HTML")
-        await message.answer(f"✅ Чек отправлен клиенту заявки #{order_id}")
-    except Exception as e:
-        await message.answer(f"❌ Ошибка отправки чека: {e}")
-
+    
+    await send_completion_notification(user_id, order_id, None, receipt_text=message.text)
+    
     await state.clear()
+    await message.answer(f"✅ Чек отправлен клиенту заявки #{order_id} вместе с уведомлением о выполнении.")
 
 
 @router.callback_query(F.data.startswith("cancel_"))
